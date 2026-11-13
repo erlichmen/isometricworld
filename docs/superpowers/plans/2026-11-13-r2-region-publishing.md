@@ -48,6 +48,11 @@
 ## Progress
 
 - User approved R2 and fully independent new-region URLs. Design/spec self-reviewed.
-- Task 1 implemented (`181addb`, `8153849`): eight fake-R2 tests, Worker/shared typechecks passed; task review pending.
+- Task 1 complete (`181addb`, `8153849`, `8b42d7e`): nine fake-R2/deployment tests, Worker/shared typechecks passed; task review clean after npm argument-forwarding correction.
+- Task 2 complete (`cd73f1d`, `779690b`, `fb9e934`): publisher, versioned viewer and preview; task review clean after preview-root containment and bundled-root fixes. URL uses SITE_DOMAIN, explicit SITE_ORIGIN, or readonly account-subdomain discovery.
 - Root editor summary/browser fixture implemented; editor typecheck and complete browser smoke passed. Docs updated for private binding and independent release flow.
 - Cloudflare account check: account ID unset; Wrangler saved login expired. No live uploads/deployments attempted; local work can proceed without credentials.
+- Packaged `npm run test:publication` passes 33 tests, including Worker routing. Focused editor/CLI publication tests and pipeline/web/editor/Worker/shared typechecks passed. The shared-Worker build succeeds with no `web/dist/regions` directory.
+- Real local candidate `66051e3b-73df-4067-86bd-551409f04d5a`: only israel-center, 2,825 files / 12,491,112 bytes; kohav-yair included, tlv-core/rothschild excluded as unbuilt. Preview at http://127.0.0.1:50513/israel-center; versioned map/code assets, traffic, credits, zero browser errors or failed responses. Screenshot `.playwright-mcp/r2-region-publication.png`.
+- Actual coverage is raw520, painted0/draft0. Current render provenance831da525 differs from selected paints3187483b; older drafts also predate the current manifest. Existing compatibility checks correctly omit them; no artwork was retagged/replaced/generated.
+- Root integration complete; final whole-change review pending. No Cloudflare writes or deployment.

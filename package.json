@@ -19,7 +19,7 @@
     "dev": "npm -w web run dev",
     "editor": "npm -w editor run dev",
     "test:editor": "npm -w shared test && npm -w editor test",
-    "test:publication": "node --import tsx --test pipeline/test/publication*.test.ts web/test/*.test.mjs",
+    "test:publication": "node --import tsx --test pipeline/test/publication*.test.ts web/test/*.test.mjs worker/test/*.test.ts",
     "typecheck:editor": "npm -w shared run typecheck && npm -w editor run typecheck",
     "build": "npm -w web run build",
     "typecheck": "npm -w pipeline run typecheck && npm -w web run astro -- check",

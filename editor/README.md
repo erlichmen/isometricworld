@@ -115,12 +115,15 @@ Static asset-count/per-file limits no longer apply to map publications.
 
 Deploy the shared Worker once with its private `TILES` binding to R2 bucket `isometricworldtiles`.
 Use `CLOUDFLARE_ACCOUNT_ID` and Wrangler login or an R2-capable Cloudflare API token. `SITE_DOMAIN` is
-optional; local preparation and preview require no credentials or `TILES_ORIGIN`. Publishing is
+optional; `SITE_ORIGIN` can specify the existing workers.dev URL for R2-only tokens. Otherwise the
+publisher discovers the account's Workers subdomain. Local preparation and preview require no
+credentials or `TILES_ORIGIN`. Publishing is
 separate from `npm run deploy`, which updates shared Worker code. The editor/API are never deployed.
 
 Candidates and per-region successful-publication records live in `data/publications/`; back this up
-with the artwork. Uploads are verified before switching the selected region's pointer. Failures retain
-old active releases and the candidate for retry. No existing static archive, painting or legacy
+with the artwork. Uploads are verified before switching the selected region's pointer. Failure before
+activation retains the old active release and the candidate for retry. A lost activation response
+can leave the live result uncertain; check the region before retrying. No existing static archive, painting or legacy
 published state is deleted or automatically migrated. Old releases are not automatically cleaned up.
 The local lock does not coordinate publishers running on different machines; use one publishing
 checkout at a time. OSM uploads remain outside the editor.

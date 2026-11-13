@@ -85,14 +85,18 @@ npm run deploy                                  # one-time shared Worker rollout
 Set `CLOUDFLARE_ACCOUNT_ID` and authenticate with `npx wrangler login` or a
 `CLOUDFLARE_API_TOKEN` with R2 object read/write permissions (plus Workers deployment permissions when
 deploying). The bucket `isometricworldtiles` is bound privately as `TILES` in `wrangler.jsonc`.
-`SITE_DOMAIN` optionally selects a custom site domain. Local preparation and preview need no credentials.
+`SITE_DOMAIN` optionally selects a custom site domain. Set `SITE_ORIGIN` to the existing public
+Worker URL when using an R2-only token; otherwise the publisher discovers the Workers subdomain using
+the account API, which also requires permission to read it. Local preparation and preview need no credentials.
 The new publication flow does not need a public bucket, a tile domain, or `TILES_ORIGIN`.
 
 Each release is self-contained: `releases/<publication-id>/site/` holds its viewer pages and code;
 `releases/<publication-id>/regions/<region>/` holds mixed AVIF tiles, data and opening previews. A
 publish uploads only this region's release, checks uploaded sizes, then activates its
 `regions/<region>/current.json` pointer last. Other regions and their URLs keep their current release.
-An upload failure leaves the active region intact and retains the local candidate for retry. City
+Failure before activation leaves the active region intact and retains the local candidate for retry.
+If the activation request loses its response, the result may be uncertain; check the live region
+before retrying rather than assuming the old release is still active. City
 aliases are checked for ownership; stale removed aliases do not expose old pages. The homepage keeps
 its initially published region and follows that region's current home view.
 
