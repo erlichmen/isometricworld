@@ -17,7 +17,7 @@ if (existsSync(ENV)) process.loadEnvFile(ENV);
 const publication = loadPublication();
 const origin = publication.directory ? publication.releaseBase : (process.env.TILES_ORIGIN ?? '').replace(/\/+$/, '');
 const CACHE = fileURLToPath(new URL('../data/web/', import.meta.url));
-const TYPES = { avif: 'image/avif', webp: 'image/webp', json: 'application/json' };
+const TYPES = { avif: 'image/avif', webp: 'image/webp', png: 'image/png', json: 'application/json' };
 
 /** @returns {import('vite').Plugin} */
 const regionsOverlay = () => ({

@@ -95,7 +95,7 @@ the account API, which also requires permission to read it. Local preparation an
 The new publication flow does not need a public bucket, a tile domain, or `TILES_ORIGIN`.
 
 Each release is self-contained: `releases/<publication-id>/site/` holds its viewer pages and code;
-`releases/<publication-id>/regions/<region>/` holds mixed AVIF tiles, data and opening previews. A
+`releases/<publication-id>/regions/<region>/` holds mixed lossless PNG tiles, data and opening previews. A
 publish uploads only this region's release, checks uploaded sizes, then activates its
 `regions/<region>/current.json` pointer last. Other regions and their URLs keep their current release.
 Failure before activation leaves the active region intact and retains the local candidate for retry.
@@ -115,7 +115,9 @@ they are not automatically migrated. Do not run publishers concurrently from dif
 the existing build/publication lock coordinates only this local checkout. Releases accumulate locally
 and in R2; this flow does not delete old releases automatically.
 
-The first rollout needs the shared Worker deployed with its R2 binding. Region publishing after that
+Install Oxipng (`brew install oxipng`) before preparing a publication. New releases encode PNG tiles and previews, then run Oxipng `-o 4` in place before hashing and uploading. Preparation logs bytes saved. Source paintings and renders stay untouched; no extra pixel-comparison pass runs. Lossless PNG releases can be larger than the older lossy AVIF releases. Set `OXIPNG_PATH` only if the executable is outside your PATH.
+
+Deploy the updated shared Worker once before publishing PNG releases; older AVIF releases remain supported. The first rollout needs the shared Worker deployed with its R2 binding. Region publishing after that
 needs no viewer deployment. Preparing or publishing a region never deploys the shared Worker.
 Cloudflare billing and quotas for R2 operations, storage and Worker requests still apply; there is no
 site-wide static map bundle.

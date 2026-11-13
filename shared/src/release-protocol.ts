@@ -27,6 +27,6 @@ export function publicReleaseKey(pathname: string): string | undefined {
   }
   if (parts[2] === 'regions' && isRegionSlug(parts[3])) {
     const asset = parts.slice(4).join('/');
-    if (/^data\/(?:world\.json|(?:tiles-map|borders|roads)\.[a-f0-9]+\.json)$/.test(asset) || /^tiles\/map\/\d+\/-?\d+\/-?\d+\.avif$/.test(asset) || /^preview\/[a-z0-9-]+-(?:land|port)\.[a-f0-9]+\.avif$/.test(asset)) return parts.join('/');
+    if (/^data\/(?:world\.json|(?:tiles-map|borders|roads)\.[a-f0-9]+\.json)$/.test(asset) || /^tiles\/map\/\d+\/-?\d+\/-?\d+\.(?:avif|png)$/.test(asset) || /^preview\/[a-z0-9-]+-(?:land|port)\.[a-f0-9]+\.(?:avif|png)$/.test(asset)) return parts.join('/');
   }
 }

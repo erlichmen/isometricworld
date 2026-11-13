@@ -37,7 +37,7 @@ const json = <T>(file: string) => fetch(`${BASE}/data/${file}`).then((r) => r.js
 // the page preloads the data files named in world.json at build time (MapPage.astro); world.json is
 // the truth (a publish after the build renames them; those preloads then go unused)
 const worldReady = json<World>("world.json");
-// AVIF tiles (40% smaller); browsers without AVIF get the last WebP pyramid (data/tiles.json)
+// New publications use PNG; older AVIF maps may fall back to the legacy WebP pyramid.
 const avifReady = new Promise<boolean>((done) => {
   const img = new Image();
   img.onload = () => done(img.width === 1);
@@ -45,8 +45,8 @@ const avifReady = new Promise<boolean>((done) => {
   img.src = "data:image/avif;base64,AAAAHGZ0eXBhdmlmAAAAAG1pZjFhdmlmbWlhZgAAANZtZXRhAAAAAAAAACFoZGxyAAAAAAAAAABwaWN0AAAAAAAAAAAAAAAAAAAAACJpbG9jAAAAAERAAAEAAQAAAAAA+gABAAAAAAAAAB0AAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABhdjAxAAAAAA5waXRtAAAAAAABAAAAVmlwcnAAAAA4aXBjbwAAAAxhdjFDgSACAAAAABRpc3BlAAAAAAAAAAEAAAABAAAAEHBpeGkAAAAAAwgICAAAABZpcG1hAAAAAAAAAAEAAQOBAgMAAAAlbWRhdBIACgc4AAaQENBpMhAdgmLE4AAWAACQNY48fpPA";
 });
 const [world, avif] = await Promise.all([worldReady, avifReady]);
-const files = world.files ?? {}, modern = Boolean(avif && files["tiles-map"]);
-if (!avif && files["tiles-map"] && !files["tiles-photo"]) {
+const files = world.files ?? {}, modern = Boolean((world.format === 'png' || avif) && files["tiles-map"]);
+if (!modern && files["tiles-map"] && !files["tiles-photo"]) {
   document.getElementById("preview")?.remove();
   const message = document.createElement("p");
   message.textContent = "This map requires a browser with AVIF image support. Please update your browser.";

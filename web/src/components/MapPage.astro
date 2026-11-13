@@ -60,7 +60,7 @@ const ogImage = site && pv ? new URL(`${regionBase}/${pv.land.file}`, site).href
 				<div class="frame">
 					<div class="lqip"></div>
 					<picture>
-						<source media="(max-aspect-ratio: 5/4)" srcset={`${regionBase}/${pv.port.file}`} type="image/avif" />
+						<source media="(max-aspect-ratio: 5/4)" srcset={`${regionBase}/${pv.port.file}`} type={pv.port.file.endsWith('.png') ? 'image/png' : 'image/avif'} />
 						<img src={`${regionBase}/${pv.land.file}`} alt="" fetchpriority="high" decoding="async" />
 					</picture>
 				</div>

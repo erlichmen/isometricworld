@@ -99,6 +99,8 @@ test('serves only public immutable release assets and shared viewer assets', asy
   for (const path of [`/releases/${alpha}/publication.json`, `/releases/${alpha}/world.json`, `/releases/${alpha}/sources/a.png`, `/releases/${alpha}/site/_headers`, `/releases/${alpha}/site/secret.json`, `/releases/${alpha}/regions/alpha/current.json`, '/regions/alpha/current.json', '/home.json', '/routes/alpha.json', `/releases/${alpha}/site/%2e%2e%2fsecret`]) {
     f.put(path.slice(1), 'private'); assert.equal((await f.request(path)).status, 404, path);
   }
+  f.put(`releases/${alpha}/regions/alpha/tiles/map/8/-2/1.png`, 'png tile');
+  assert.equal(await (await f.request(`/releases/${alpha}/regions/alpha/tiles/map/8/-2/1.png`)).text(), 'png tile');
   assert.equal(await (await f.request('/favicon.svg')).text(), 'shared');
   assert.equal((await f.request('/unknown/path')).status, 404);
 });
@@ -113,8 +115,8 @@ test('shared protocol validates exact metadata and all built public path forms',
     assert.equal(parseRegionPointer({ version: 1, region, id: alpha, routes: [region], home: region }), undefined);
     assert.equal(parseRegionPointer({ version: 1, region: 'alpha', id: alpha, routes: ['alpha', region], home: 'alpha' }), undefined);
   }
-  for (const name of ['site/_astro/MapPage.astro_astro_type_script_index_0_lang.123abc.js', 'site/alpha/index.html', 'site/alpha.html', 'site/og/alpha.jpg', 'site/site.webmanifest', 'regions/alpha/data/world.json', 'regions/alpha/data/roads.a123.json', 'regions/alpha/data/tiles-map.123abc.json', 'regions/alpha/preview/alpha-port.12ab.avif']) assert.ok(publicReleaseKey(`/releases/${alpha}/${name}`), name);
-  for (const name of ['site//alpha.html', 'site/../alpha.html', 'site/alpha%2f.html', 'site/_headers', 'regions/alpha/data/source.json', 'regions/alpha/tiles/photo/8/1/2.avif']) assert.equal(publicReleaseKey(`/releases/${alpha}/${name}`), undefined, name);
+  for (const name of ['site/_astro/MapPage.astro_astro_type_script_index_0_lang.123abc.js', 'site/alpha/index.html', 'site/alpha.html', 'site/og/alpha.jpg', 'site/site.webmanifest', 'regions/alpha/data/world.json', 'regions/alpha/data/roads.a123.json', 'regions/alpha/data/tiles-map.123abc.json', 'regions/alpha/preview/alpha-port.12ab.avif', 'regions/alpha/preview/alpha-port.12ab.png', 'regions/alpha/tiles/map/8/-2/1.png']) assert.ok(publicReleaseKey(`/releases/${alpha}/${name}`), name);
+  for (const name of ['site//alpha.html', 'site/../alpha.html', 'site/alpha%2f.html', 'site/_headers', 'regions/alpha/data/source.json', 'regions/alpha/tiles/photo/8/1/2.avif', 'regions/alpha/tiles/photo/8/1/2.png']) assert.equal(publicReleaseKey(`/releases/${alpha}/${name}`), undefined, name);
 });
 
 test('preserves analytics endpoints before R2 routing', async t => {

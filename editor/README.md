@@ -110,7 +110,7 @@ changes after preparation, prepare again.
 One shared Cloudflare Worker serves region paths such as `/israel-center` and city aliases such as
 `/tel-aviv-yafo`. Each region has its own immutable release and activation pointer. Publishing even a
 new region makes its URL usable without redeploying the viewer; other regions are not included in
-its upload. Only the mixed AVIF map layer is exported, without the raw toggle or duplicate WebP pyramid.
+its upload. Only the mixed lossless PNG map layer is exported, without the raw toggle or duplicate WebP pyramid. Install Oxipng (`brew install oxipng`); preparation optimizes staged PNGs in place with `-o 4` and logs bytes saved.
 Static asset-count/per-file limits no longer apply to map publications.
 
 Deploy the shared Worker once with its private `TILES` binding to R2 bucket `isometricworldtiles`.

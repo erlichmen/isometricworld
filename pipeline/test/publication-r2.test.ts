@@ -25,7 +25,7 @@ function fixture() {
 async function candidate(t: { after(fn: () => unknown): void }, region: string, id: string, city?: string) {
   const directory = await mkdtemp(join(tmpdir(), 'publication-r2-')); t.after(() => rm(directory, { recursive: true, force: true }));
   const pointer: RegionPointer = { version: 1, region, id, routes: [region, ...(city ? [city] : [])], home: city ?? region };
-  const files = [`site/${region}/index.html`, ...(city ? [`site/${city}/index.html`] : []), `site/_astro/app.js`, `regions/${region}/data/world.json`];
+  const files = [`site/${region}/index.html`, ...(city ? [`site/${city}/index.html`] : []), `site/_astro/app.js`, `regions/${region}/data/world.json`, `regions/${region}/tiles/map/8/-2/1.png`];
   for (const file of files) { await mkdir(join(directory, file, '..'), { recursive: true }); await writeFile(join(directory, file), file.endsWith('html') ? `${region}:${file}` : '{}'); }
   return { directory, pointer, files };
 }
@@ -47,6 +47,8 @@ test('real uploader makes Beta available in the unchanged Worker and leaves Alph
   assert.equal(f.writes.at(-1), 'regions/beta/current.json');
   const asset = await f.request(`/releases/${second}/site/_astro/app.js`);
   assert.equal(asset.headers.get('content-type'), 'text/javascript'); assert.match(asset.headers.get('cache-control')!, /immutable/);
+  const png = await f.request(`/releases/${second}/regions/beta/tiles/map/8/-2/1.png`);
+  assert.equal(png.status, 200); assert.equal(png.headers.get('content-type'), 'image/png');
   assert.equal((await f.request(`/releases/${second}/publication.json`)).status, 404);
 });
 

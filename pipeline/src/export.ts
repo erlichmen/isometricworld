@@ -1,5 +1,6 @@
 /**
  * Export rendered/painted areas to the web viewer.
+ * Region publications use lossless PNG + Oxipng; the CLI cache below retains legacy AVIF.
  *
  *   npm run export -- tlv-core [more areas…] [--data-only]
  *
@@ -23,12 +24,13 @@
  */
 import { isOneway, roadLanes, roadWidth } from "./roadspec.ts";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { World } from "../../shared/src/index.ts";
 import { useRegion } from "./camera.ts";
 import sharp from "sharp";
+import { optimizePng } from './png.ts';
 import { AREAS, EDGE_FADE_PX, GROUND_H, areaPolygon, insideDistance, openArea } from "./areas.ts";
 import { CAMERA, activeRegion, axes, camera, ecefToEnu, enuToPixel, llhToEcef, llhToPixel } from "./camera.ts";
 import { HOSTING } from "./hosting.ts";
@@ -45,7 +47,18 @@ const SPLIT = CAMERA.tile / TS;  // web tiles per art tile edge
 const NATIVE_Z = 8;
 const MIN_Z = 2;
 /** AVIF q50 ≈ the old WebP q72 in PSNR at ~40% fewer bytes (measured on painted tiles). */
-const FORMAT = "avif", QUALITY = 50;
+let FORMAT: 'avif' | 'png' = 'avif';
+const QUALITY = 50;
+let pngBefore = 0, pngAfter = 0;
+
+async function savePng(img: ReturnType<typeof sharp>, file: string) {
+  await img.png().toFile(file);
+  const before = statSync(file).size;
+  await optimizePng(file);
+  const bytes = readFileSync(file);
+  pngBefore += before; pngAfter += bytes.length;
+  return bytes;
+}
 const MARGIN = 16; // neighbour pixels used when building each zoomed-out tile
 /** Soft map edge: tiles fade out toward the areas' true outline instead of ending in tile steps.
  *  Fully transparent within EDGE0 of the outline (half a render tile's diagonal: the staircase
@@ -160,7 +173,7 @@ function deckSvg(x0: number, y0: number) {
   return Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${TS}" height="${TS}">${body}</svg>`);
 }
 
-/** Run tile jobs a few at a time (AVIF encoding is the slow part; sharp works off the main thread). */
+/** Bound image encoders and optimizer subprocesses. */
 const PARALLEL = 8;
 async function pool(jobs: Array<() => Promise<void>>) {
   let next = 0;
@@ -175,9 +188,10 @@ async function exportLayer(layer: string, sources: Map<Key, string>) {
   const st = (state.layers[layer] ??= { sources: {}, hashes: {} });
   const prevSources = st.sources, nextSources: Record<string, string> = {}, hashes: Record<string, string> = {};
   const save = async (img: ReturnType<typeof sharp>, z: number, x: number, y: number) => {
-    const buf = await img.avif({ quality: QUALITY, effort: 4 }).toBuffer();
     mkdirSync(join(root, `${z}`, `${x}`), { recursive: true });
-    writeFileSync(join(root, `${z}`, `${x}`, `${y}.${FORMAT}`), buf);
+    const file = join(root, `${z}`, `${x}`, `${y}.${FORMAT}`);
+    const buf = staticMode ? await savePng(img, file) : await img.avif({ quality: QUALITY, effort: 4 }).toBuffer();
+    if (!staticMode) writeFileSync(file, buf);
     hashes[`${z}/${x}_${y}`] = hash(buf);
   };
   // native zoom: split each 1024 art tile into 512 web tiles (only when the source changed)
@@ -539,15 +553,19 @@ async function exportPreviews() {
       const canvas = await sharp({ create: { width: cw + 2 * TS, height: ch + 2 * TS, channels: 3, background: { r: BG[0], g: BG[1], b: BG[2] } } })
         .composite(inside.map((c) => ({ ...c, left: c.left + TS, top: c.top + TS }))).png().toBuffer();
       const view = await sharp(canvas).extract({ left: TS, top: TS, width: cw, height: ch }).resize(width, height, { kernel: "lanczos3" }).png().toBuffer();
-      const img = await sharp(view).avif({ quality: 45, effort: 6 }).toBuffer();
+      const temporary = join(OUT, 'preview', `${slug}-${kind}.png`);
+      if (staticMode) mkdirSync(join(OUT, 'preview'), { recursive: true });
+      const img = staticMode ? await savePng(sharp(view), temporary) : await sharp(view).avif({ quality: 45, effort: 6 }).toBuffer();
       const name = `preview/${slug}-${kind}`, h = hash(img), file = `${name}.${h}.${FORMAT}`;
       if (state.data[name] !== h) {
         mkdirSync(join(OUT, "preview"), { recursive: true });
-        writeFileSync(join(OUT, file), img);
+        if (staticMode) renameSync(temporary, join(OUT, file));
+        else writeFileSync(join(OUT, file), img);
         state.data[name] = h;
       }
-      const tiny = await sharp(view).resize(24, Math.round(24 * aspect)).webp({ quality: 40 }).toBuffer();
-      out[slug][kind] = { file, lqip: `data:image/webp;base64,${tiny.toString("base64")}` };
+      const small = sharp(view).resize(24, Math.round(24 * aspect));
+      const tiny = staticMode ? await small.png().toBuffer() : await small.webp({ quality: 40 }).toBuffer();
+      out[slug][kind] = { file, lqip: `data:image/${staticMode ? 'png' : 'webp'};base64,${tiny.toString("base64")}` };
       console.log(`  preview ${slug} ${kind}: ${width}×${height} from z${z}, ${(img.length / 1024).toFixed(0)} KB`);
     }
   }
@@ -563,6 +581,7 @@ export async function exportStaticMap(input: StaticMapInput) {
 
 async function main(input?: StaticMapInput) {
   staticMode = !!input; exportWorld = input?.world;
+  FORMAT = input ? 'png' : 'avif'; pngBefore = 0; pngAfter = 0;
   rawRoot = input ? join(input.root, "data/raw") : RAW;
   derivedRoot = input ? join(input.root, "data/derived") : DERIVED;
   state = { layers: {}, data: {} }; fetched.clear();
@@ -605,6 +624,7 @@ async function main(input?: StaticMapInput) {
   if (!input || existsSync(join(rawRoot, "boundaries", `${activeRegion()}.json`))) await exportBorders(heights);
   else writeData("borders", "[]");
   const previews = await exportPreviews();
+  if (pngBefore) console.log(`  Oxipng lossless: ${(pngBefore / 1e6).toFixed(2)} → ${(pngAfter / 1e6).toFixed(2)} MB (${((pngBefore - pngAfter) / pngBefore * 100).toFixed(1)}% saved)`);
   // OpenSeadragon wants non-negative tile indices at every level: origin aligned to a min-zoom tile
   const block = TS * 2 ** (NATIVE_Z - MIN_Z);
   const ox = Math.floor(x0 / block) * block, oy = Math.floor(y0 / block) * block;
@@ -632,7 +652,7 @@ async function main(input?: StaticMapInput) {
     mkdirSync(WEB_CACHE, { recursive: true });
     writeFileSync(pendingFile(), JSON.stringify(state));
   }
-  const files = existsSync(OUT) ? readdirSync(OUT, { recursive: true }).filter((f) => String(f).match(/\.(avif|webp|json)$/)).length : 0;
+  const files = existsSync(OUT) ? readdirSync(OUT, { recursive: true }).filter((f) => String(f).match(/\.(avif|webp|png|json)$/)).length : 0;
   console.log(files ? `  ${files} files ready in ${OUT}\n  preview: npm run dev · publish: npm run publish -- ${activeRegion()}` : "  nothing changed");
 }
 

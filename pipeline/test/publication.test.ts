@@ -1,3 +1,4 @@
+import { optimizePng } from '../src/png.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -64,11 +65,11 @@ test('prepares independent map-only R2 candidates, excludes unbuilt areas and pr
   const world = JSON.parse(await readFile(join(prepared.directory, 'world.json'), 'utf8'));
   assert.deepEqual(Object.keys(world.regions), ['alpha']); assert.deepEqual(world.cities, {});
   const data = JSON.parse(await readFile(join(prepared.directory, 'regions/alpha/data/world.json'), 'utf8'));
-  assert.equal(data.mapOnly, true); assert.equal(data.files['tiles-photo'], undefined);
+  assert.equal(data.format, 'png'); assert.equal(data.mapOnly, true); assert.equal(data.files['tiles-photo'], undefined);
   const index = JSON.parse(await readFile(join(prepared.directory, 'regions/alpha/data', data.files['tiles-map']), 'utf8'));
   assert.deepEqual(Object.keys(index), ['2', '3', '4', '5', '6', '7', '8']);
   for (const [zoom, tiles] of Object.entries(index)) for (const key of Object.keys(tiles as object)) {
-    const [x, y] = key.split('_'); assert.ok((await readFile(join(prepared.directory, `regions/alpha/tiles/map/${zoom}/${x}/${y}.avif`))).length);
+    const [x, y] = key.split('_'); assert.ok((await readFile(join(prepared.directory, `regions/alpha/tiles/map/${zoom}/${x}/${y}.png`))).length);
   }
   assert.deepEqual(await readdir(join(prepared.directory, 'regions/alpha/tiles')), ['map']);
   const deployed = await service.deployPublication(root, prepared.id); assert.match(deployed.url!, /^https:\/\//); assert.ok(deployed.url!.endsWith('/alpha'));
@@ -118,7 +119,7 @@ test('publication mixing reuses compatible detailed/draft snapshots, rejects old
   await writeFile(join(f.root, 'data/derived/overlap/manifest.json'), JSON.stringify({ ...f.manifest, area: 'overlap' }));
   const prepared = await f.service.preparePublication(f.root, 'alpha');
   assert.deepEqual(prepared.coverage, { painted: 1, draft: 1, raw: 1 });
-  const native = await sharp(join(prepared.directory, 'regions/alpha/tiles/map/8/0/0.avif')).extract({ left: 256, top: 256, width: 1, height: 1 }).raw().toBuffer();
+  const native = await sharp(join(prepared.directory, 'regions/alpha/tiles/map/8/0/0.png')).extract({ left: 256, top: 256, width: 1, height: 1 }).raw().toBuffer();
   assert.ok(native[2] > 240 && native[0] < 15, 'overlapping raw area cannot cover the detailed blue tile');
   for (const [key, rgb] of [['0_0', [0, 0, 255]], ['1_0', [0, 255, 0]], ['2_0', [255, 0, 0]]] as const) {
     const bytes = await sharp(join(prepared.directory, `mixed/patch/paint/${key}.png`)).raw().toBuffer(); assert.deepEqual([...bytes.subarray(0, 3)], rgb);
@@ -175,4 +176,15 @@ test('rejects legacy candidates and symlink changes before upload', async t => {
   await symlink(join(f.root, 'shared/src/world.json'), join(prepared.directory, 'site/secret.json'));
   await assert.rejects(f.service.deployPublication(f.root, prepared.id), /symbolic link/);
   assert.equal(f.deploys(), 0);
+});
+
+
+test('missing Oxipng gives installation guidance before publication', async () => {
+  const previous = process.env.OXIPNG_PATH;
+  process.env.OXIPNG_PATH = '/missing-isometricworld-oxipng';
+  try { await assert.rejects(optimizePng('/unused.png'), /Oxipng is required.*brew install oxipng/); }
+  finally {
+    if (previous === undefined) delete process.env.OXIPNG_PATH;
+    else process.env.OXIPNG_PATH = previous;
+  }
 });
