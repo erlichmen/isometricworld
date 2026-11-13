@@ -34,6 +34,9 @@ test('real selected painter calls the fake CLI only for chosen tiles, restores s
   await writeFile(join(base, 'paint/precious.png'), 'keep');
   const fake = join(root, 'fake-codex');
   await writeFile(fake, `#!${process.execPath}\nimport fs from 'node:fs';process.stdin.resume();process.stdin.on('end',()=>{fs.appendFileSync(process.env.PAINT_TEST_LOG,JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2)})+'\\n');fs.copyFileSync('input.png','out.png');});\n`, { mode: 0o755 });
+  await assert.rejects(promisify(execFile)(process.execPath, ['--import', import.meta.resolve('tsx'), join(root, 'pipeline/src/paint-preview.ts'), 'rothschild', '--mode', 'test', '--style-file', style, '--output', output],
+    { cwd: root, env: { ...process.env, CODEX_PATH: fake, PAINT_TEST_LOG: log }, timeout: 20_000 }), /Usage: paint-preview/);
+  await assert.rejects(access(log), 'retired style tests must not invoke image generation');
   await promisify(execFile)(process.execPath, ['--import', import.meta.resolve('tsx'), join(root, 'pipeline/src/paint-preview.ts'), 'rothschild', '--mode', 'tiles', '--tiles', selection, '--style-file', style, '--output', output],
     { cwd: root, env: { ...process.env, CODEX_PATH: fake, PAINT_TEST_LOG: log }, timeout: 20_000 });
   const calls = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));

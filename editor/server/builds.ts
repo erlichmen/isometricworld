@@ -231,7 +231,7 @@ export class BuildManager {
   async start(area: unknown, revision: unknown, kind?: 'paint' | 'classify', mode: PaintMode = 'final', refreshOsm = false, tiles?: unknown): Promise<BuildJob> {
     if (typeof area !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(area) || area.length > 100) throw new EditorError('Invalid area identifier');
     if (typeof revision !== 'string') throw new EditorError('revision must be a string');
-    if (!['final', 'draft', 'test', 'tiles'].includes(mode)) throw new EditorError('Invalid painting mode');
+    if (!['final', 'draft', 'tiles'].includes(mode)) throw new EditorError('Invalid painting mode');
     if (mode === 'tiles' && kind !== 'paint' || mode !== 'tiles' && tiles !== undefined) throw new EditorError('Tile selection requires selected-tile painting mode');
     const id = randomUUID(), lock = await this.acquire(id);
     let job: BuildJob | undefined;

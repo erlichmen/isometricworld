@@ -79,10 +79,10 @@ export function createApi(options: { store?: WorldStore; osm?: OsmService; searc
         else send(200, await builds.snapshot(area));
         return;
       }
-      if (['/api/editor/builds', '/api/editor/builds/refresh', '/api/editor/builds/paint', '/api/editor/builds/draft', '/api/editor/builds/test', '/api/editor/builds/tiles', '/api/editor/builds/classify'].includes(path) && req.method === 'POST') {
+      if (['/api/editor/builds', '/api/editor/builds/refresh', '/api/editor/builds/paint', '/api/editor/builds/draft', '/api/editor/builds/tiles', '/api/editor/builds/classify'].includes(path) && req.method === 'POST') {
         const value = await body(req); shape(value, ['area', 'revision', ...(path.endsWith('/tiles') ? ['tiles'] : [])]);
         const action = path.split('/').at(-1);
-        send(202, await builds.start(value.area, value.revision, action === 'classify' ? 'classify' : action === 'builds' || action === 'refresh' ? undefined : 'paint', action === 'draft' || action === 'test' || action === 'tiles' ? action : 'final', action === 'refresh', value.tiles)); return;
+        send(202, await builds.start(value.area, value.revision, action === 'classify' ? 'classify' : action === 'builds' || action === 'refresh' ? undefined : 'paint', action === 'draft' || action === 'tiles' ? action : 'final', action === 'refresh', value.tiles)); return;
       }
       if (path === '/api/editor/paint-style' && req.method === 'PUT') {
         const value = await body(req); shape(value, ['area', 'revision', 'instructions', ...(Object.hasOwn(value, 'suggestedCharacter') ? ['suggestedCharacter'] : [])]);

@@ -47,7 +47,7 @@ This is an npm-workspaces monorepo: `web/` is the public viewer, `pipeline/` bui
 
 Run `npm run editor` and open http://127.0.0.1:4322 to inspect OSM features, create regions, draw areas,
 configure city views and build raw isometric previews. Select a saved area and use **Build isometric preview**;
-stage progress, logs and a zoomable result appear in the editor. Painting automatically classifies the area's local architecture and vegetation; review its instructions and choose a quick whole-area draft, one detailed style-test patch, selected tile previews or the final tiled painting (Codex CLI and ChatGPT login required). Counts, logs and previews update live. Changes stay in a draft until saved; existing map cameras are protected.
+stage progress, logs and a zoomable result appear in the editor. Painting automatically classifies the area's local architecture and vegetation; review its instructions and choose a quick whole-area draft, selected tile previews or the final tiled painting (Codex CLI and ChatGPT login required). Select just one tile to test local detail. Counts, logs and previews update live. Changes stay in a draft until saved; existing map cameras are protected.
 Ready painted tiles appear over a compatible whole-area draft, with raw imagery filling any gaps; select individual tiles in the preview to paint them in detail. Prepare a region publication, preview the public viewer, then explicitly publish it to Cloudflare. See [editor/README.md](editor/README.md) for editing, checks and limitations.
 
 `shared/src/world.json` is the one table of places, shared by the pipeline, editor and site.

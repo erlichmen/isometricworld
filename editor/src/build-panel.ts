@@ -20,7 +20,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
   let suggestionsSaved = '';
   let styleDirty = false;
   let styleMessage = "";
-  let mode: PaintMode = 'draft';
+  let mode: Exclude<PaintMode, 'test'> = 'draft';
   let modeJob: string | undefined;
   let active = false;
   let error = "";
@@ -59,7 +59,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
     button('refresh-osm').disabled = button('build-area').disabled;
     button("build-area").textContent = starting ? "Starting build…" : job && !job.kind && (job.status === "failed" || job.status === "interrupted") ? job.refreshOsm ? 'Retry OSM refresh' : "Retry build" : "Build isometric preview";
     button("view-render").hidden = !job?.previewUrl;
-    if (job?.id !== modeJob && job?.mode) { mode = job.mode; modeJob = job.id; }
+    if (job?.id !== modeJob && job?.mode) { mode = job.mode === 'test' ? 'tiles' : job.mode; modeJob = job.id; }
     for (const id of ['paint-mode', 'preview-paint-mode']) {
       get<HTMLSelectElement>(id).value = mode;
       get<HTMLSelectElement>(id).disabled = busy;
@@ -90,7 +90,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
       button(id).hidden = !job?.previewUrl;
       button(id).disabled = !current.area || current.dirty || styleDirty || !current.ready || !checked || busy;
       if (mode === 'tiles' && id === 'paint-preview' && !selected.size) button(id).disabled = true;
-      button(id).textContent = mode === 'tiles' ? selected.size ? `Paint ${selected.size} selected tile${selected.size === 1 ? '' : 's'}` : 'Select tiles to paint' : mode === 'draft' ? 'Paint quick draft' : mode === 'test' ? 'Paint style test' : job?.kind === "paint" && (!job.mode || job.mode === 'final') ? "Resume painting" : "Paint preview";
+      button(id).textContent = mode === 'tiles' ? selected.size ? `Paint ${selected.size} selected tile${selected.size === 1 ? '' : 's'}` : 'Select tiles to paint' : mode === 'draft' ? 'Paint quick draft' : job?.kind === "paint" && (!job.mode || job.mode === 'final') ? "Resume painting" : "Paint preview";
     }
     const painting = job?.kind === "paint";
     const count = job?.progress ? ` · ${job.progress.completed}/${job.progress.total} ${job.mode === 'tiles' ? 'tiles' : 'windows'}` : "";
@@ -239,7 +239,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
   button("paint-preview").addEventListener("click", () => void start('paint'));
   button('classify-area').addEventListener('click', () => void start('classify'));
   for (const id of ['paint-mode', 'preview-paint-mode']) get<HTMLSelectElement>(id).addEventListener('change', () => {
-    mode = get<HTMLSelectElement>(id).value as PaintMode;
+    mode = get<HTMLSelectElement>(id).value as typeof mode;
     update();
     if (mode === 'tiles' && preview.open && !previewHasGrid) void openPreview();
   });
@@ -296,7 +296,11 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
         if (context().area !== job.area) return;
         setGrid(data.grid); tileSource = data.tileSource;
       }
-      catch (error) { startArea = context().area; startError = (error as Error).message; update(); return; }
+      catch (error) {
+        startArea = context().area; startError = (error as Error).message; update();
+        // Saved style-test previews remain readable after their render changes.
+        if (job.mode !== 'test') return;
+      }
     } else if (job.previewGrid) setGrid(job.previewGrid);
     if (viewer) { viewer.destroy(); viewer = undefined; overlayKey = ''; overlays.clear(); }
     previewHasGrid = typeof tileSource === 'string';

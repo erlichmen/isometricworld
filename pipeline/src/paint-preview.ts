@@ -18,8 +18,8 @@ async function main() {
     tiles: { type: "string" }, mode: { type: "string" }, "style-file": { type: "string" }, output: { type: "string" },
   } });
   const name = positionals[0], mode = values.mode;
-  if (!name || (mode !== "draft" && mode !== "test" && mode !== "tiles") || !values["style-file"] || !values.output)
-    throw new Error("Usage: paint-preview.ts <area> --mode draft|test|tiles [--tiles <json-file>] --style-file <style.json> --output <directory>");
+  if (!name || (mode !== "draft" && mode !== "tiles") || !values["style-file"] || !values.output)
+    throw new Error("Usage: paint-preview.ts <area> --mode draft|tiles [--tiles <json-file>] --style-file <style.json> --output <directory>");
   const title = openArea(name).title, output = resolve(values.output), style: unknown = readJson(values["style-file"]);
   validatePaintStyle(style);
   const paintStyle = style;

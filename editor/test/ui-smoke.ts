@@ -39,6 +39,7 @@ try {
   let eventRequests = 0;
   let failedEventRequests = 1;
   let holdBuildEvents = false;
+  let rejectLegacySelection = true;
   const eventClients = new Map<ServerResponse, string | null>();
   const buildEvent = (area: string | null) => `event: build-state\ndata: ${JSON.stringify({ active: activeBuild, job: latestBuilds.get(area ?? "") ?? null, style: styles.get(area ?? '') ?? null })}\n\n`;
   const pushBuildUpdates = () => { for (const [response, area] of eventClients) response.write(buildEvent(area)); };
@@ -77,6 +78,10 @@ try {
   await page.route("**/api/editor/builds**", async route => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/selection')) {
+      if (url.pathname.includes('/88888888-8888-4888-8888-888888888888/') && rejectLegacySelection) {
+        rejectLegacySelection = false;
+        await route.fulfill({ status: 409, json: { error: 'Legacy render no longer matches current source' } }); return;
+      }
       await route.fulfill({ json: { grid: { tiles: [{x:-1,y:2},{x:0,y:2}], minX:-1,minY:2,tilePixels:2560,sourceKey:'fixture-render' }, tileSource:'/api/editor/builds/11111111-1111-4111-8111-111111111111/preview.dzi' } }); return;
     }
     if (url.pathname.endsWith("/preview.webp")) { previewRequests++; await route.fulfill({ contentType: "image/webp", body: previewImage }); return; }
@@ -113,7 +118,7 @@ try {
       latestBuilds.set(body.area, activeBuild);
       await route.fulfill({ status: 202, json: activeBuild }); return;
     }
-    if (action === 'paint' || action === 'draft' || action === 'test' || action === 'tiles') {
+    if (action === 'paint' || action === 'draft' || action === 'tiles') {
       paintStarts++;
       const previous = latestBuilds.get(body.area)!;
       activeBuild = { ...previous, previewDziUrl: undefined, id: action === 'paint' ? '22222222-2222-4222-8222-222222222222' : action === 'draft' ? '44444444-4444-4444-8444-444444444444' : '55555555-5555-4555-8555-555555555555', kind: 'paint', mode: action === 'paint' ? 'final' : action, style: styles.get(body.area), status: 'running', stage: 'paint', completedStages: ['classify'], progress: { completed: 0, total: action === 'paint' ? 4 : 1 }, previewVersion: 1, previewUrl: '/api/editor/builds/22222222-2222-4222-8222-222222222222/preview.webp', credits: [...previous.credits, 'Painted with AI'] };
@@ -482,7 +487,7 @@ try {
   await page.getByRole("button", { name: "Close isometric preview", exact: true }).click();
   assert.match(await page.locator('#painting-instructions').inputValue(), /light stone/, 'reviewed instructions survive refresh');
   assert.match(await page.locator('#painting-suggestions').inputValue(), /warm red/, 'local-character edits survive refresh');
-  for (const mode of ['draft', 'test'] as const) {
+  for (const mode of ['draft'] as const) {
     await page.locator('#paint-mode').selectOption(mode);
     const started = page.waitForResponse(response => new URL(response.url()).pathname === `/api/editor/builds/${mode}` && response.request().method() === 'POST');
     await page.locator('#paint-area').click();
@@ -495,11 +500,20 @@ try {
     activeBuild = null; pushBuildUpdates();
     await page.getByRole('button', { name: 'View preview', exact: true }).click();
     await page.locator('#render-preview canvas').first().waitFor();
-    assert.match(await page.locator('#render-preview-label').textContent() ?? '', mode === 'draft' ? /DRAFT AREA OVERVIEW/ : /STYLE TEST PATCH/);
+    assert.match(await page.locator('#render-preview-label').textContent() ?? '', /DRAFT AREA OVERVIEW/);
     assert.equal(await page.locator('#render-paint-progress').getAttribute('max'), '1');
     await page.getByRole('button', { name: 'Close isometric preview', exact: true }).click();
     await page.waitForFunction(() => !(document.querySelector('#paint-area') as HTMLButtonElement).disabled);
   }
+  const legacy = { ...latestBuilds.get('editor-test-patch')!, id: '88888888-8888-4888-8888-888888888888', mode: 'test' as const };
+  latestBuilds.set('editor-test-patch', legacy); pushBuildUpdates();
+  await page.waitForFunction(() => (document.querySelector('#paint-mode') as HTMLSelectElement).value === 'tiles');
+  for (const selector of ['#paint-mode', '#preview-paint-mode']) {
+    assert.deepEqual(await page.locator(`${selector} option`).evaluateAll(options => options.map(option => (option as HTMLOptionElement).value)), ['draft', 'tiles', 'final']);
+  }
+  await page.getByRole('button', { name: 'View preview', exact: true }).click();
+  await page.locator('#render-preview canvas').first().waitFor();
+  await page.getByRole('button', { name: 'Close isometric preview', exact: true }).click();
   await page.locator('#paint-mode').selectOption('tiles');
   await page.locator('#paint-area').click();
   await page.waitForFunction(() => document.querySelectorAll('.paint-tile').length === 2);

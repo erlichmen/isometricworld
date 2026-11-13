@@ -58,4 +58,9 @@ test('mixed snapshots prioritize ready tiles over area drafts and raw gaps, pres
   await writeFile(join(manager.jobDirectory(detail.id), 'input.json'), JSON.stringify({ ...input, renderKey: 'stale' }));
   const changedRender = await mixedPreview(manager, current, input, manifest);
   assert.deepEqual(await pixel(changedRender.pyramid, 0), [255, 0, 0], 'changed render provenance is excluded even with the same camera');
+  const legacy = await job(4, 'test');
+  await image('#ffff00').toFile(join(manager.paintDirectory(legacy), 'preview.png'));
+  await writeFile(join(manager.paintDirectory(legacy), 'framing.json'), JSON.stringify({ span: 1, originX: -1, originY: 2, tile: { x: -1, y: 2 } }));
+  const restored = await mixedPreview(manager, current, input, manifest);
+  assert.deepEqual(await pixel(restored.pyramid, 0), [255, 255, 0], 'saved legacy style-test artwork remains readable and mixed');
 });

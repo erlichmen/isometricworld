@@ -93,8 +93,7 @@ if(process.argv[process.argv.indexOf('--mode')+1]==='tiles'){
  }
 }else{
  await sharp({create:{width:1024,height:1024,channels:3,background:'#00ff00'}}).png().toFile(join(output,'preview.png'));
- const test=process.argv[process.argv.indexOf('--mode')+1]==='test';
- await writeFile(join(output,'framing.json'),JSON.stringify(test?{span:1,tile:{x:-1,y:2},originX:-1,originY:2}:{span:2,originX:-1,originY:2}));
+ await writeFile(join(output,'framing.json'),JSON.stringify({span:2,originX:-1,originY:2}));
  process.send?.({type:'paint-progress',completed:1,total:1,preview:true});
 }
 `);
@@ -411,12 +410,13 @@ test('OSM refresh is a durable raw build with fresh-download flag and preserved 
   await f.unchanged();
 });
 
-test('draft and style-test jobs classify automatically and isolate their one-image output', async t => {
+test('draft jobs classify automatically and isolate their one-image output; retired style tests cannot start', async t => {
   const f = await fixture(t);
   await f.manager.start('sample', f.revision);
   await finished(f.manager);
   await writeFile(join(f.root, 'order.log'), '');
-  for (const mode of ['draft', 'test'] as const) {
+  await assert.rejects(f.manager.start('sample', f.revision, 'paint', 'test'), /Invalid painting mode/);
+  for (const mode of ['draft', 'draft'] as const) {
     await f.manager.start('sample', f.revision, 'paint', mode);
     const job = await finished(f.manager);
     assert.equal(job.status, 'succeeded', job.log);

@@ -104,7 +104,8 @@ test('build routes validate queries and shapes, protect saves, and serve only fi
   assert.equal(paintStarts, 0);
   assert.equal((await request('POST', '/api/editor/builds/paint', { area: 'sample', revision: 'saved' })).status, 202);
   assert.equal(paintStarts, 1);
-  for (const action of ['draft', 'test', 'classify']) {
+  assert.equal((await request('POST', '/api/editor/builds/test', { area: 'sample', revision: 'saved' })).status, 404);
+  for (const action of ['draft', 'classify']) {
     assert.equal((await request('POST', `/api/editor/builds/${action}`, { area: 'sample', revision: 'saved', output: '/tmp/escape' })).status, 400);
     assert.equal((await request('POST', `/api/editor/builds/${action}`, { area: 'sample', revision: 'saved' })).status, 202);
     assert.deepEqual(lastStart, { kind: action === 'classify' ? 'classify' : 'paint', mode: action === 'classify' ? 'final' : action });
