@@ -1,35 +1,22 @@
 ---
-/** The map page of one city: its region's flat map, opened centred on the city. */
-import { CITIES, REGIONS } from "../../../pipeline/src/places.ts";
-import { existsSync, readFileSync } from "node:fs";
-import { HOSTING } from "../../../pipeline/src/hosting.ts";
-declare const __WEB_CACHE__: string; // data/web/, injected by astro.config.mjs
-interface Props { city: string; home?: boolean }
-interface Preview { file: string; lqip: string }
-interface World { files?: Record<string, string>; previews?: Record<string, { land: Preview; port: Preview }> }
-const { city, home = false } = Astro.props;
-const c = CITIES[city], region = REGIONS[c.region];
-// map data comes from R2 (same-origin /regions in dev): start its downloads with the HTML, not after the script
-const tilesOrigin = import.meta.env.DEV ? "" : HOSTING.origin;
+/** A published region, optionally opened at a named city view. */
+import { loadPublication, loadRegionMetadata } from "../server/publication.mjs";
+import type { City } from "../../../shared/src/index.ts";
+interface Props { view: { slug: string; region: string; title: string; city?: City }; home?: boolean }
+const { view, home = false } = Astro.props;
+const publication = loadPublication();
+const city = view.slug, c = view, region = publication.world.regions[c.region];
+const tilesOrigin = publication.directory || import.meta.env.DEV ? "" : (process.env.TILES_ORIGIN ?? "").replace(/\/+$/, "");
 const regionBase = `${tilesOrigin}/regions/${c.region}`, data = `${regionBase}/data`;
-// the region's world.json as published (in dev: the export cache first, as the dev server serves it):
-// names of the current content-hashed files to preload, and the city's preview
-async function loadWorld(): Promise<World> {
-  const local = `${__WEB_CACHE__}regions/${c.region}/data/world.json`;
-  if (import.meta.env.DEV && existsSync(local)) return JSON.parse(readFileSync(local, "utf8"));
-  try {
-    const r = await fetch(`${HOSTING.origin}/regions/${c.region}/data/world.json?build=${Date.now()}`);
-    return r.ok ? await r.json() : {};
-  } catch { return {}; }
-}
-const world = await loadWorld();
-const preload = world.files ? [world.files["tiles-map"], world.files.borders].filter(Boolean) : ["tiles.json", "borders.json"];
+const world = await loadRegionMetadata(publication, c.region);
+const preload: string[] = world.files ? [world.files["tiles-map"], world.files.borders].filter(Boolean) : ["tiles.json", "borders.json"];
 const pv = world.previews?.[city];
 const title = home ? "Isometric World" : `${c.title} · Isometric World`;
 const description = home ? "An isometric city map from open data." : `${c.title}: an isometric city map from open data.`;
 // crawlers need absolute URLs: site comes from SITE_DOMAIN (astro.config.mjs)
 const site = Astro.site ?? Astro.url;
-const pageUrl = new URL(Astro.url.pathname.replace(/(.)\/$/, "$1"), site).href, ogImage = new URL(`/og/${home ? "index" : city}.jpg`, site).href;
+const pageUrl = new URL(Astro.url.pathname.replace(/(.)\/$/, "$1"), site).href;
+const ogImage = pv ? new URL(`${regionBase}/${pv.land.file}`, site).href : undefined;
 ---
 
 <html lang="en">
@@ -47,25 +34,23 @@ const pageUrl = new URL(Astro.url.pathname.replace(/(.)\/$/, "$1"), site).href, 
 		<link rel="preload" href={`${data}/world.json`} as="fetch" crossorigin="anonymous" />
 		{preload.map((f) => <link rel="preload" href={`${data}/${f}`} as="fetch" crossorigin="anonymous" />)}
 		<meta name="description" content={description} />
-		{/* social cards: web/public/og/<city>.jpg, made by pipeline/src/og.ts from the published tiles */}
+		{/* The exported opening preview also serves as the social image. */}
 		<meta property="og:type" content="website" />
 		<meta property="og:site_name" content="Isometric World" />
 		<meta property="og:title" content={title} />
 		<meta property="og:description" content={description} />
 		<link rel="canonical" href={pageUrl} />
 		<meta property="og:url" content={pageUrl} />
-		<meta property="og:image" content={ogImage} />
-		<meta property="og:image:width" content="1200" />
-		<meta property="og:image:height" content="630" />
+		{ogImage && <meta property="og:image" content={ogImage} />}
 		<meta property="og:image:alt" content={home ? "Isometric World, an isometric city map from open data" : `${c.title}, isometric city map`} />
 		<meta name="twitter:card" content="summary_large_image" />
 		<meta name="twitter:title" content={title} />
 		<meta name="twitter:description" content={description} />
-		<meta name="twitter:image" content={ogImage} />
+		{ogImage && <meta name="twitter:image" content={ogImage} />}
 		{/* Pirsch Analytics (cookie-free), proxied first-party by worker/index.ts; the access key is a Worker secret */}
 		{!import.meta.env.DEV && <script is:inline defer src="/p/s.js" id="pianjs" data-hit-endpoint="/p/v" data-event-endpoint="/p/e" data-session-endpoint="/p/k"></script>}
 	</head>
-	<body data-city={city} data-region={c.region}>
+	<body data-city={city} data-region={c.region} data-view={JSON.stringify(view.city ?? null)} data-camera={JSON.stringify(region)} data-credits={JSON.stringify(region.credits)}>
 		<div id="map"></div>
 		{pv && (
 			/* the opening view as one image (and a blurred inline version until it loads); map.ts fades it out

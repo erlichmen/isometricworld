@@ -2,8 +2,7 @@
 import { createReadStream, existsSync, statSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'astro/config';
-import { HOSTING } from '../pipeline/src/hosting.ts';
-import { CITIES } from '../pipeline/src/places.ts';
+import { loadPublication } from './src/server/publication.mjs';
 
 // hosting settings (TILES_ORIGIN, SITE_DOMAIN) live in the repo-root .env, never in git
 const ENV = fileURLToPath(new URL('../.env', import.meta.url));
@@ -15,6 +14,8 @@ if (existsSync(ENV)) process.loadEnvFile(ENV);
  * everything else is proxied from production (R2), same-origin, so any dev port works without CORS.
  * The built site loads R2 directly.
  */
+const publication = loadPublication();
+const origin = publication.directory ? '' : (process.env.TILES_ORIGIN ?? '').replace(/\/+$/, '');
 const CACHE = fileURLToPath(new URL('../data/web/', import.meta.url));
 const TYPES = { avif: 'image/avif', webp: 'image/webp', json: 'application/json' };
 
@@ -24,7 +25,7 @@ const regionsOverlay = () => ({
 	configureServer(server) {
 		server.middlewares.use('/regions/', (req, res) => {
 			const path = decodeURIComponent((req.url ?? '/').split('?')[0]);
-			const file = CACHE + 'regions' + path;
+			const file = (publication.directory ? publication.directory + '/' : CACHE) + 'regions' + path;
 			if (!path.includes('..') && existsSync(file) && statSync(file).isFile()) {
 				res.setHeader('Content-Type', TYPES[/** @type {'avif'|'webp'|'json'} */ (file.split('.').pop())] ?? 'application/octet-stream');
 				res.setHeader('Cache-Control', 'no-store');
@@ -32,7 +33,8 @@ const regionsOverlay = () => ({
 				createReadStream(file).pipe(res);
 				return;
 			}
-			fetch(`${HOSTING.origin}/regions${req.url}`).then(async (r) => {
+			if (!origin) { res.statusCode = 404; res.end('No published map assets'); return; }
+			fetch(`${origin}/regions${req.url}`).then(async (r) => {
 				res.statusCode = r.status;
 				for (const h of ['content-type', 'cache-control', 'etag']) { const v = r.headers.get(h); if (v) res.setHeader(h, v); }
 				res.setHeader('X-Source', 'r2');
@@ -54,7 +56,8 @@ const cityRedirects = () => ({
 	hooks: {
 		'astro:build:done': ({ dir }) => {
 			const lines = [];
-			for (const [slug, city] of Object.entries(CITIES)) {
+			for (const city of publication.views) {
+				const slug = city.slug;
 				const titleCase = slug.replace(/(^|-)([a-z])/g, (_, s, c) => s + c.toUpperCase());
 				const fromTitle = city.title.trim().replace(/\s+/g, '-');
 				for (const from of new Set([titleCase, fromTitle, slug.toUpperCase()])) {
@@ -72,7 +75,7 @@ export default defineConfig({
 	site: process.env.SITE_DOMAIN ? `https://${process.env.SITE_DOMAIN}` : undefined,
 	vite: {
 		// the browser has no process.env: bake the tile origin into the viewer
-		define: { __TILES_ORIGIN__: JSON.stringify(HOSTING.origin), __WEB_CACHE__: JSON.stringify(CACHE) },
+		define: { __TILES_ORIGIN__: JSON.stringify(origin) },
 		// pre-bundle the viewer so the dev server never serves a stale dependency
 		optimizeDeps: { include: ['openseadragon'] },
 		plugins: [regionsOverlay()],

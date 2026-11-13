@@ -7,7 +7,8 @@
 type Vec3 = [number, number, number];
 type ToScreen = (x: number, y: number) => [number, number];
 
-import { ecefToEnu, llhToEcef } from "../../../pipeline/src/camera.ts";
+import { locationToEnu } from "./projection.ts";
+import type { Region } from "../../../shared/src/index.ts";
 
 /** The region's airport: runway threshold and heading (places.ts, passed on in world.json). */
 export interface Airport { lat: number; lon: number; runwayHeadingDeg: number }
@@ -29,8 +30,8 @@ export class Planes {
   private flights: number[] = []; // distance flown (m) per plane in the air
   private threshold: [number, number]; // runway threshold in the region's ENU metres
   private dir: [number, number];
-  constructor(private M: number[][], airport: Airport) {
-    const p = ecefToEnu(llhToEcef(airport.lat, airport.lon, 0)), a = (airport.runwayHeadingDeg * Math.PI) / 180;
+  constructor(private M: number[][], airport: Airport, origin: Region["origin"]) {
+    const p = locationToEnu(airport.lat, airport.lon, 0, origin), a = (airport.runwayHeadingDeg * Math.PI) / 180;
     this.threshold = [p[0], p[1]];
     this.dir = [Math.sin(a), Math.cos(a)];
   }

@@ -3,8 +3,8 @@ import OpenSeadragon from "openseadragon";
 import type { Traffic } from "./traffic.ts";
 import type { Cats } from "./cats.ts";
 import type { Planes, Parrots, Airport } from "./sky.ts";
-import { CAMERA, llhToPixel, useRegion } from "../../../pipeline/src/camera.ts";
-import { CITIES } from "../../../pipeline/src/places.ts";
+import { projectLocation } from "./projection.ts";
+import type { City, Region } from "../../../shared/src/index.ts";
 declare const __TILES_ORIGIN__: string; // TILES_ORIGIN from .env, injected by astro.config.mjs
 
 interface World {
@@ -28,10 +28,10 @@ type Index = Record<number, Record<string, string>>; // zoom → "x_y" → conte
 interface Border { id: number; name: string; name_en?: string; rings: Array<Array<[number, number]>>; label?: [number, number] }
 
 // the page says which city it is; the city's region is one flat map under /regions/<region>/
-const city = CITIES[document.body.dataset.city!], REGION = document.body.dataset.region!;
+const city = JSON.parse(document.body.dataset.view!) as City | null, REGION = document.body.dataset.region!;
 // map data lives on R2; the dev server serves /regions from the export cache, falling back to R2
 const BASE = `${import.meta.env.DEV ? "" : __TILES_ORIGIN__}/regions/${REGION}`;
-useRegion(REGION);
+const region = JSON.parse(document.body.dataset.camera!) as Region;
 const json = <T>(file: string) => fetch(`${BASE}/data/${file}`).then((r) => r.json() as Promise<T>);
 // the page preloads the data files named in world.json at build time (MapPage.astro); world.json is
 // the truth (a publish after the build renames them; those preloads then go unused)
@@ -45,6 +45,16 @@ const avifReady = new Promise<boolean>((done) => {
 });
 const [world, avif] = await Promise.all([worldReady, avifReady]);
 const files = world.files ?? {}, modern = Boolean(avif && files["tiles-map"]);
+if (!avif && files["tiles-map"] && !files["tiles-photo"]) {
+  document.getElementById("preview")?.remove();
+  const message = document.createElement("p");
+  message.textContent = "This map requires a browser with AVIF image support. Please update your browser.";
+  message.style.cssText = "position:fixed;inset:30% 10%;color:white;text-align:center";
+  message.setAttribute("role", "alert");
+  document.getElementById("map")!.append(message);
+  throw new Error(message.textContent);
+}
+const hasPhoto = !files["tiles-map"] || Boolean(files["tiles-photo"]);
 const EXT = modern ? world.format ?? "avif" : "webp";
 const legacy = modern ? null : json<Record<string, Index>>("tiles.json");
 /** a layer's tile index; the photo layer's only when it is first shown */
@@ -131,7 +141,7 @@ function loadAnimations() {
     fetch(`${BASE}/data/${files.roads ?? "roads.json"}`).then((r) => (r.ok ? r.json() : [])),
   ]).then(([{ Traffic }, { Cats }, { Planes, Parrots }, { decodeRoads }, data]) => {
     const roads = decodeRoads(data);
-    if (world.airport) planes = new Planes(world.enu2px, world.airport);
+    if (world.airport) planes = new Planes(world.enu2px, world.airport, region.origin);
     if (roads.length) traffic = new Traffic(roads, world.enu2px, [Math.sin(heading), Math.cos(heading)]);
     if (roads.length) cats = new Cats(roads, world.enu2px);
     if (roads.length) { // parakeets roam over the streets' extent
@@ -221,6 +231,7 @@ requestAnimationFrame(frame);
 // ---- controls ----------------------------------------------------------------------------------
 let photo: OpenSeadragon.TiledImage | null = null, photoRequested = false;
 function togglePhoto() {
+  if (!hasPhoto) return;
   if (!photo) {
     if (photoRequested) return; // still loading its index
     photoRequested = true;
@@ -275,8 +286,8 @@ viewer.addOnceHandler("open", () => {
   const ll = new URLSearchParams(location.search).get("at")?.split(",").map(Number);
   /** centre on lat/lon with `widthM` metres across the screen */
   const show = (lat: number, lon: number, widthM: number) => {
-    const [x, y] = llhToPixel(lat, lon, 25), vp = viewer.viewport;
-    vp.zoomTo(base().getContentSize().x / (widthM / CAMERA.mpp), undefined, true);
+    const [x, y] = projectLocation(lat, lon, 25, region.origin, world.enu2px), vp = viewer.viewport;
+    vp.zoomTo(base().getContentSize().x / (widthM * Math.hypot(...world.enu2px[0])), undefined, true);
     vp.panTo(globalToViewport(x, y), true);
   };
   if (at) {
@@ -287,8 +298,10 @@ viewer.addOnceHandler("open", () => {
   } else if (location.hash === "#metro") {
     showBorders = true;
     viewer.viewport.fitBounds(metro, true);
-  } else {
+  } else if (city) {
     show(city.center[0], city.center[1], city.widthM);
+  } else {
+    viewer.viewport.fitBounds(metro, true);
   }
   viewer.addHandler("animation-finish", () => {
     // fully zoomed out: settle on the metro instead of wherever the cursor was
@@ -299,12 +312,27 @@ viewer.addOnceHandler("open", () => {
   });
 });
 
-document.getElementById("credits")!.innerHTML = [
-  `© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>`,
-  `<a href="https://opendatasource.tel-aviv.gov.il/">Tel Aviv-Yafo Municipality</a>`,
-  `<span title="© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA">Copernicus DEM</span>`,
-  // the method to recreate the derived database (ODbL) and the code
-  `<a href="https://github.com/krasun/isometricworld">Source</a>`,
-  `Made by <a href="https://dmytrokrasun.com">Dmytro Krasun</a>`,
-// each credit stays on one line; the separator rides at the end of the previous one so no line starts with "·"
-].map((c, i, all) => `<span class="credit">${c}${i < all.length - 1 ? " ·" : ""}</span>`).join(" ");
+const credits = document.getElementById("credits")!;
+const sourceLinks: Record<string, string> = {
+  "© OpenStreetMap contributors": "https://www.openstreetmap.org/copyright",
+  "Tel Aviv-Yafo Municipality": "https://opendatasource.tel-aviv.gov.il/",
+};
+for (const line of (JSON.parse(document.body.dataset.credits!) as string[]).flatMap(line => line.split(" · "))) {
+  const span = document.createElement("span");
+  span.className = "credit";
+  const link = sourceLinks[line.replace(/^Map data /, "")];
+  const content = document.createElement(link ? "a" : "span");
+  content.textContent = line;
+  if (line.includes("Copernicus DEM")) content.title = "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved";
+  if (link) (content as HTMLAnchorElement).href = link;
+  span.append(content, document.createTextNode(" · "));
+  credits.append(span);
+}
+const source = document.createElement("a");
+source.href = "https://github.com/krasun/isometricworld";
+source.textContent = "Source";
+credits.append(source);
+const author = document.createElement("a");
+author.href = "https://dmytrokrasun.com";
+author.textContent = "Dmytro Krasun";
+credits.append(document.createTextNode(" · Made by "), author);

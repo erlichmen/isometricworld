@@ -1,0 +1,49 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadPublication, loadRegionMetadata, publicationDirectory } from '../src/server/publication.mjs';
+
+function fixture(t, cities = {}, defaultCity = '') {
+  const directory = mkdtempSync(join(tmpdir(), 'publication-web-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const world = { regions: { alpha: { title: 'Published Alpha' }, beta: { title: 'Published Beta' }, unpublished: { title: 'Hidden' } }, cities, areas: {}, defaultCity };
+  writeFileSync(join(directory, 'world.json'), JSON.stringify(world));
+  for (const region of ['alpha', 'beta']) {
+    mkdirSync(join(directory, 'regions', region, 'data'), { recursive: true });
+    writeFileSync(join(directory, 'regions', region, 'data/world.json'), JSON.stringify({ mapOnly: true, files: { 'tiles-map': 'tiles-map.hash.json' } }));
+  }
+  return directory;
+}
+
+test('region-only home and routes use only published snapshot regions', t => {
+  const publication = loadPublication(fixture(t));
+  assert.deepEqual(publication.views.map(v => v.slug), ['alpha', 'beta']);
+  assert.equal(publication.home.title, 'Published Alpha');
+});
+test('city view wins a same-region alias and default city opens first', t => {
+  const city = { title: 'Alpha City', region: 'alpha', center: [10, 20], widthM: 3000 };
+  const publication = loadPublication(fixture(t, { alpha: city }, 'alpha'));
+  assert.equal(publication.views.length, 2);
+  assert.deepEqual(publication.home.city, city);
+});
+test('cross-region route collisions fail before building', t => {
+  assert.throws(() => loadPublication(fixture(t, { alpha: { title: 'Other city', region: 'beta' } })), /collision: alpha/);
+});
+test('static metadata is local without any network', async t => {
+  const publication = loadPublication(fixture(t));
+  const previous = globalThis.fetch;
+  globalThis.fetch = () => { throw new Error('Unexpected network'); };
+  t.after(() => { globalThis.fetch = previous; });
+  assert.equal((await loadRegionMetadata(publication, 'alpha')).mapOnly, true);
+  assert.deepEqual(await loadRegionMetadata(publication, 'missing'), {});
+});
+test('directory selection rejects relative candidates and unsafe archive ids', t => {
+  assert.throws(() => publicationDirectory({ STATIC_PUBLICATION_DIR: './candidate' }), /absolute/);
+  const directory = fixture(t);
+  mkdirSync(join(directory, 'data/publications'), { recursive: true });
+  writeFileSync(join(directory, 'data/publications/current.json'), JSON.stringify({ id: '../escape' }));
+  assert.throws(() => publicationDirectory({}, directory), /Invalid/);
+  assert.equal(publicationDirectory({ TILES_ORIGIN: 'https://example.invalid' }, directory), undefined);
+});

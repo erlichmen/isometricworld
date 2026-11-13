@@ -1,6 +1,7 @@
 ---
-/** / opens the default city. */
 import MapPage from "../components/MapPage.astro";
-import { DEFAULT_CITY } from "../../../pipeline/src/places.ts";
+import { loadPublication } from "../server/publication.mjs";
+const { home } = loadPublication();
+if (!home) throw new Error("No published region is available");
 ---
-<MapPage city={DEFAULT_CITY} home />
+<MapPage view={home} home />
