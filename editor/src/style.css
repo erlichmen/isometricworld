@@ -847,13 +847,36 @@ h3 {
   margin:7px 0 14px;
 }
 
-#render-preview {
+.render-preview-wrap {
+  position:relative;
   flex:1;
   min-height:160px;
+}
+
+#render-preview {
+  height:100%;
   background:#eceee5;
   border:1px solid var(--line);
   border-radius:5px;
   overflow:hidden;
+}
+
+#render-preview-tooltip {
+  position:absolute;
+  z-index:10;
+  pointer-events:none;
+  max-width:min(300px,calc(100% - 16px));
+  max-height:calc(100% - 16px);
+  overflow:hidden;
+  white-space:pre-line;
+  overflow-wrap:anywhere;
+  padding:10px 12px;
+  border:1px solid var(--line);
+  border-radius:5px;
+  background:#fbfaf6f5;
+  box-shadow:0 3px 12px #273c3520;
+  font-size:11px;
+  line-height:1.5;
 }
 
 .render-view-controls {

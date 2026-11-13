@@ -113,7 +113,11 @@ import "../style.css";
       <button id="paint-preview" class="primary">Paint preview</button>
       <details id="render-paint-details" hidden><summary>Painting log</summary><pre id="render-paint-log"></pre></details>
       <p id="render-preview-error" class="form-error" role="alert" hidden>Could not load the preview image. Close this view and retry.</p>
-      <div id="render-preview" tabindex="0" aria-label="Isometric preview. Drag to pan, scroll to zoom, or use the zoom controls."></div>
+      <p id="render-preview-help" class="sr-only">Pause over the artwork for downloaded OpenStreetMap building or street details. Focus the preview to inspect its center. Drag to pan, scroll to zoom, or use the zoom controls.</p>
+      <div class="render-preview-wrap">
+        <div id="render-preview" tabindex="0" aria-label="Isometric preview" aria-describedby="render-preview-help"></div>
+        <div id="render-preview-tooltip" role="tooltip" hidden></div>
+      </div>
       <div class="render-view-controls"><button id="render-zoom-in" class="outline" aria-label="Zoom in on preview">＋</button><button id="render-zoom-out" class="outline" aria-label="Zoom out of preview">−</button><button id="render-home" class="outline">Fit preview</button><span class="muted">Drag to pan · Scroll to zoom</span></div>
       <footer><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a><p id="render-preview-credits"></p></footer>
     </dialog>

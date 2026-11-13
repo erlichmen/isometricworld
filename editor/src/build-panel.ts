@@ -2,6 +2,7 @@ import OpenSeadragon from "openseadragon";
 import type { BuildJob, BuildSnapshot, PaintMode } from "../server/builds.ts";
 import { paintTileAt, type PaintGrid } from "../../shared/src/paint-tiles.ts";
 import type { PaintStyle } from "../../pipeline/src/paint-style.ts";
+import { setupPreviewTooltip } from './preview-tooltip.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => get<HTMLButtonElement>(id);
@@ -27,8 +28,10 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
   let startError = "";
   let startArea: string | null = null;
   let viewer: OpenSeadragon.Viewer | undefined;
+  let tooltip: ReturnType<typeof setupPreviewTooltip> | undefined;
   let previewArea: string | null = null;
   let imageVersion = "";
+  let imageSourceKey: string | undefined;
   let imageLoading = false;
   let imageGeneration = 0;
   let imageBlob: string | undefined;
@@ -52,6 +55,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
     const job = current.area && state.job?.area === current.area ? state.job : null;
     if (gridArea !== current.area) { grid = undefined; selected.clear(); overlays.clear(); overlayKey = ''; gridArea = current.area; }
     if (job?.previewGrid) setGrid(job.previewGrid);
+    tooltip?.refresh();
     const ownBusy = starting || savingStyle || !!state.active;
     if (ownBusy !== active) { active = ownBusy; activeChanged(active); }
     const busy = ownBusy || !!current.externalBusy;
@@ -139,6 +143,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
     const version = `${job.id}:${job.previewVersion ?? 0}`;
     if (!viewer || !job.previewUrl || imageLoading || version === imageVersion) return;
     imageLoading = true;
+    tooltip?.hide();
     const generation = imageGeneration;
     let url: string | undefined;
     try {
@@ -158,7 +163,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
       }));
       if (generation !== imageGeneration) { if (next) URL.revokeObjectURL(next); return; }
       if (imageBlob) URL.revokeObjectURL(imageBlob);
-      imageBlob = next; previewHasGrid = !!job.previewDziUrl; overlayKey = ''; drawSelection();
+      imageBlob = next; previewHasGrid = !!job.previewDziUrl; imageSourceKey = job.previewGrid?.sourceKey; overlayKey = ''; drawSelection();
       get("render-preview-error").hidden = true;
     } catch {
       if (url) URL.revokeObjectURL(url);
@@ -261,7 +266,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
   });
 
   function setGrid(next: PaintGrid) {
-    if (grid?.sourceKey !== next.sourceKey) { selected.clear(); overlayKey = ''; }
+    if (grid?.sourceKey !== next.sourceKey) { tooltip?.hide(); selected.clear(); overlayKey = ''; }
     grid = next;
   }
   function toggleTile(key: string) {
@@ -302,8 +307,10 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
         if (job.mode !== 'test') return;
       }
     } else if (job.previewGrid) setGrid(job.previewGrid);
+    tooltip?.destroy(); tooltip = undefined;
     if (viewer) { viewer.destroy(); viewer = undefined; overlayKey = ''; overlays.clear(); }
     previewHasGrid = typeof tileSource === 'string';
+    imageSourceKey = previewHasGrid ? grid?.sourceKey : undefined;
     previewArea = job.area;
     imageVersion = `${job.id}:${job.previewVersion ?? 0}`;
     get("render-preview-title").textContent = job.title;
@@ -320,6 +327,11 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
       constrainDuringPan: true,
       tileSources: tileSource,
     });
+    tooltip = setupPreviewTooltip(viewer, get('render-preview'), get('render-preview-tooltip'), () => {
+      const displayed = state.job;
+      if (!preview.open || imageLoading || !previewHasGrid || !grid || grid.sourceKey !== imageSourceKey || context().area !== previewArea || displayed?.area !== previewArea || imageVersion !== `${displayed.id}:${displayed.previewVersion ?? 0}`) return null;
+      return { id: displayed.id, version: imageVersion, grid };
+    });
     viewer.addOnceHandler("open", () => { viewer?.viewport?.goHome(true); overlayKey = ''; drawSelection(); });
     viewer.addHandler('canvas-click', event => {
       if (mode !== 'tiles' || !previewHasGrid || !grid || !event.quick || active) return;
@@ -334,6 +346,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
   button("view-render").addEventListener("click", () => void openPreview());
   button("close-render-preview").addEventListener("click", () => preview.close());
   preview.addEventListener("close", () => {
+    tooltip?.destroy(); tooltip = undefined;
     imageGeneration++;
     imageLoading = false;
     viewer?.destroy(); viewer = undefined; overlayKey = ''; overlays.clear();

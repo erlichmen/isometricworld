@@ -35,6 +35,10 @@ try {
   let previewRequests = 0;
   let previewTileRequests = 0;
   let buildStatusGets = 0;
+  const detailRequests: URL[] = [];
+  let detailMode: 'building' | 'street' | 'null' | 'stale' | 'held' = 'building';
+  let releaseDetail: (() => void) | undefined;
+
   let eventStreamsOpened = 0;
   let eventRequests = 0;
   let failedEventRequests = 1;
@@ -77,23 +81,36 @@ try {
   await page.context().route('**/publication-preview-fixture', route => route.fulfill({ contentType: 'text/html', body: '<p>Prepared map fixture</p>' }));
   await page.route("**/api/editor/builds**", async route => {
     const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/details')) {
+      detailRequests.push(url);
+      const mode = detailMode;
+      if (mode === 'held') await new Promise<void>(resolve => { releaseDetail = resolve; });
+      try {
+        await route.fulfill({ status: mode === 'stale' ? 409 : 200, json: mode === 'null' ? null : mode === 'stale' ? { error: 'Stale render' } : mode === 'street' ? {
+          kind: 'street', osmType: 'way', osmId: 43, nearby: true, tags: { name: 'Nearby Road', highway: 'residential' },
+        } : { kind: 'building', osmType: 'way', osmId: 42, tags: { name: '<img src=x onerror=alert(1)>', building: 'detached', 'addr:street': 'Example Street', 'addr:housenumber': '7', 'building:levels': '2', height: '8 m' } } });
+      } catch { /* An aborted hover request may already have closed its route. */ }
+      return;
+    }
     if (url.pathname.endsWith('/selection')) {
       if (url.pathname.includes('/88888888-8888-4888-8888-888888888888/') && rejectLegacySelection) {
         rejectLegacySelection = false;
         await route.fulfill({ status: 409, json: { error: 'Legacy render no longer matches current source' } }); return;
       }
-      await route.fulfill({ json: { grid: { tiles: [{x:-1,y:2},{x:0,y:2}], minX:-1,minY:2,tilePixels:2560,sourceKey:'fixture-render' }, tileSource:'/api/editor/builds/11111111-1111-4111-8111-111111111111/preview.dzi' } }); return;
+      await route.fulfill({ json: { grid: { tiles: [{x:-1,y:2},{x:0,y:2}], minX:-1,minY:2,tilePixels:2560,sourceKey:'a'.repeat(64) }, tileSource:'/api/editor/builds/11111111-1111-4111-8111-111111111111/preview.dzi' } }); return;
     }
     if (url.pathname.endsWith("/preview.webp")) { previewRequests++; await route.fulfill({ contentType: "image/webp", body: previewImage }); return; }
     if (/\/preview(?:-v\d+)?\.dzi$/.test(url.pathname)) {
       previewRequests++;
-      await route.fulfill({ contentType: 'application/xml', body: '<Image xmlns="http://schemas.microsoft.com/deepzoom/2008" TileSize="512" Overlap="0" Format="webp"><Size Width="5120" Height="2560"/></Image>' }); return;
+      const pixels = url.pathname.endsWith('/preview-v2.dzi') ? 1024 : 2560;
+      await route.fulfill({ contentType: 'application/xml', body: `<Image xmlns="http://schemas.microsoft.com/deepzoom/2008" TileSize="512" Overlap="0" Format="webp"><Size Width="${pixels * 2}" Height="${pixels}"/></Image>` }); return;
     }
     const tile = /\/preview(?:-v\d+)?_files\/(\d+)\/(\d+)_(\d+)\.webp$/.exec(url.pathname);
     if (tile) {
       previewTileRequests++;
-      const scale = 2 ** (13 - Number(tile[1]));
-      const width = Math.min(512, Math.ceil(5120 / scale) - Number(tile[2]) * 512), height = Math.min(512, Math.ceil(2560 / scale) - Number(tile[3]) * 512);
+      const pixels = url.pathname.includes('/preview-v2_files/') ? 1024 : 2560;
+      const scale = 2 ** (Math.ceil(Math.log2(pixels * 2)) - Number(tile[1]));
+      const width = Math.min(512, Math.ceil(pixels * 2 / scale) - Number(tile[2]) * 512), height = Math.min(512, Math.ceil(pixels / scale) - Number(tile[3]) * 512);
       await route.fulfill({ contentType: 'image/webp', body: await sharp({ create: { width, height, channels: 3, background: '#8b9b7e' } }).webp().toBuffer() }); return;
     }
     if (url.pathname.endsWith("/events")) {
@@ -121,11 +138,11 @@ try {
     if (action === 'paint' || action === 'draft' || action === 'tiles') {
       paintStarts++;
       const previous = latestBuilds.get(body.area)!;
-      activeBuild = { ...previous, previewDziUrl: undefined, id: action === 'paint' ? '22222222-2222-4222-8222-222222222222' : action === 'draft' ? '44444444-4444-4444-8444-444444444444' : '55555555-5555-4555-8555-555555555555', kind: 'paint', mode: action === 'paint' ? 'final' : action, style: styles.get(body.area), status: 'running', stage: 'paint', completedStages: ['classify'], progress: { completed: 0, total: action === 'paint' ? 4 : 1 }, previewVersion: 1, previewUrl: '/api/editor/builds/22222222-2222-4222-8222-222222222222/preview.webp', credits: [...previous.credits, 'Painted with AI'] };
+      activeBuild = { ...previous, previewDziUrl: undefined, previewGrid: undefined, id: action === 'paint' ? '22222222-2222-4222-8222-222222222222' : action === 'draft' ? '44444444-4444-4444-8444-444444444444' : '55555555-5555-4555-8555-555555555555', kind: 'paint', mode: action === 'paint' ? 'final' : action, style: styles.get(body.area), status: 'running', stage: 'paint', completedStages: ['classify'], progress: { completed: 0, total: action === 'paint' ? 4 : 1 }, previewVersion: 1, previewUrl: '/api/editor/builds/22222222-2222-4222-8222-222222222222/preview.webp', credits: [...previous.credits, 'Painted with AI'] };
       if (action === 'tiles') {
         assert.deepEqual(body.tiles, [{x:-1,y:2}]);
         activeBuild.mode = 'tiles'; activeBuild.tiles = body.tiles;
-        activeBuild.previewGrid = { tiles: [{x:-1,y:2},{x:0,y:2}], minX:-1,minY:2,tilePixels:2560,sourceKey:'fixture-render' };
+        activeBuild.previewGrid = { tiles: [{x:-1,y:2},{x:0,y:2}], minX:-1,minY:2,tilePixels:2560,sourceKey:'a'.repeat(64) };
         activeBuild.previewDziUrl = `/api/editor/builds/${activeBuild.id}/preview-v1.dzi`;
       }
       latestBuilds.set(body.area, activeBuild);
@@ -395,6 +412,7 @@ try {
   secondBuild.completedStages = ["fetch", "ground", "scene", "render", "preview"];
   secondBuild.previewUrl = "/api/editor/builds/11111111-1111-4111-8111-111111111111/preview.webp";
   secondBuild.previewDziUrl = '/api/editor/builds/11111111-1111-4111-8111-111111111111/preview.dzi';
+  secondBuild.previewGrid = { tiles: [{x:-1,y:2},{x:0,y:2}], minX:-1,minY:2,tilePixels:2560,sourceKey:'a'.repeat(64) };
   activeBuild = null;
   pushBuildUpdates();
   await page.locator('#paint-style-panel summary').click();
@@ -429,6 +447,54 @@ try {
   assert.equal(await page.locator("#render-preview-error").isHidden(), true);
   assert.ok(previewRequests > 0);
   assert.match(await page.locator("#render-preview-credits").textContent() ?? "", /provided under COPERNICUS by the European Union and ESA; all rights reserved/);
+  const tooltip = page.getByRole('tooltip');
+  async function hoverArtwork(fraction = .25) {
+    const box = (await page.locator('#render-preview').boundingBox())!;
+    const point = await page.evaluate(async fraction => {
+      const source = performance.getEntriesByType('resource').map(entry => entry.name).find(name => /\/openseadragon[^/]*\.js/.test(name))!;
+      const osd = (await import(source)).default;
+      const viewer = osd.getViewer(document.getElementById('render-preview'));
+      const item = viewer.world.getItemAt(0), size = item.getContentSize();
+      const point = viewer.viewport.pixelFromPoint(item.imageToViewportCoordinates(size.x * fraction, size.y / 2), true);
+      return { x: point.x, y: point.y };
+    }, fraction);
+    await page.mouse.move(box.x + point.x, box.y + point.y);
+    return box;
+  }
+  await page.waitForTimeout(400);
+  const requestsBeforeHover = detailRequests.length;
+  const detailBox = await hoverArtwork();
+  await page.waitForTimeout(80);
+  assert.equal(detailRequests.length, requestsBeforeHover, 'hover waits 200ms before a local lookup');
+  await tooltip.waitFor();
+  assert.match(await tooltip.textContent() ?? '', /Address: 7 Example Street/);
+  assert.match(await tooltip.textContent() ?? '', /Levels: 2\nHeight: 8 m\nOSM way 42/);
+  assert.match(await tooltip.textContent() ?? '', /<img src=x onerror=alert\(1\)>/);
+  assert.equal(await tooltip.locator('img').count(), 0, 'OSM text must not be interpreted as HTML');
+  assert.doesNotMatch(await tooltip.textContent() ?? '', /latitude|longitude|coordinates|32\.064|34\.775/i);
+  assert.equal(await page.locator('#render-preview').getAttribute('aria-describedby'), 'render-preview-help render-preview-tooltip');
+  const requestPoint = detailRequests.at(-1)!;
+  assert.equal(requestPoint.searchParams.get('source'), 'a'.repeat(64));
+  assert.ok(Math.abs(Number(requestPoint.searchParams.get('x')) + 512) < 6, `2560px detail preview converts to negative global art x: ${requestPoint.search}`);
+  assert.ok(Math.abs(Number(requestPoint.searchParams.get('y')) - 2560) < 6);
+  assert.deepEqual([...requestPoint.searchParams.keys()].sort(), ['source', 'x', 'y']);
+  const shownBox = (await tooltip.boundingBox())!;
+  assert.ok(shownBox.x >= detailBox.x && shownBox.x + shownBox.width <= detailBox.x + detailBox.width);
+  detailMode = 'street'; await hoverArtwork(.26); await page.getByText('Nearby street', { exact: false }).waitFor();
+  assert.match(await tooltip.textContent() ?? '', /Nearby street\nNearby Road/);
+  detailMode = 'null'; await hoverArtwork(.27); await page.waitForTimeout(350); assert.equal(await tooltip.isHidden(), true);
+  detailMode = 'stale'; await hoverArtwork(.28); await page.waitForTimeout(350); assert.equal(await tooltip.isHidden(), true);
+  detailMode = 'held'; await hoverArtwork(.29);
+  for (let n = 0; n < 40 && !releaseDetail; n++) await page.waitForTimeout(25);
+  assert.ok(releaseDetail, 'stale response fixture must be in flight');
+  await page.mouse.move(0, 0); releaseDetail!(); releaseDetail = undefined;
+  await page.waitForTimeout(150); assert.equal(await tooltip.isHidden(), true, 'leaving discards an in-flight response');
+  detailMode = 'building'; await hoverArtwork(.3); await tooltip.waitFor();
+  await page.mouse.down(); assert.equal(await tooltip.isHidden(), true, 'pointer down hides details before dragging');
+  const requestsBeforeDrag = detailRequests.length;
+  await page.mouse.move(detailBox.x + detailBox.width * .35, detailBox.y + detailBox.height / 2, { steps: 8 });
+  await page.waitForTimeout(300); assert.equal(detailRequests.length, requestsBeforeDrag, 'drag does not inspect buildings');
+  await page.mouse.up();
   await page.getByRole("button", { name: "Fit preview", exact: true }).click();
   await page.locator('#paint-preview').click();
   await page.getByText('Painting Editor Test Patch · 0/4 windows… You can reload this page; painting continues.').first().waitFor();
@@ -518,6 +584,9 @@ try {
   await page.locator('#paint-area').click();
   await page.waitForFunction(() => document.querySelectorAll('.paint-tile').length === 2);
   assert.equal(await page.locator('#paint-preview').isDisabled(), true);
+  await page.waitForTimeout(400);
+  await hoverArtwork(.25); await tooltip.waitFor();
+  assert.ok(Math.abs(Number(detailRequests.at(-1)!.searchParams.get('x')) + 512) < 6, 'selected mixed preview uses the same global art coordinates');
   const firstTile = page.locator('.paint-tile').first();
   const tileBox = (await firstTile.boundingBox())!;
   await page.mouse.click(tileBox.x + tileBox.width / 2, tileBox.y + tileBox.height / 2);
@@ -539,11 +608,15 @@ try {
   await page.waitForTimeout(500);
   const selectedViewport = await viewport();
   selectedJob.status = 'succeeded'; selectedJob.progress = {completed:1,total:1}; selectedJob.previewVersion = 2;
+  selectedJob.previewGrid = { ...selectedJob.previewGrid!, tilePixels: 1024 };
   selectedJob.previewDziUrl = `/api/editor/builds/${selectedJob.id}/preview-v2.dzi`; activeBuild = null; pushBuildUpdates();
   await page.waitForFunction(() => !(document.querySelector('#paint-preview') as HTMLButtonElement).disabled);
   await page.waitForTimeout(500);
   assert.deepEqual(await viewport(), selectedViewport, 'versioned mixed tile updates preserve pan and zoom');
   assert.match(await page.locator('#render-preview-label').textContent() ?? '', /SELECTED TILES/);
+  await hoverArtwork(.25); await tooltip.waitFor();
+  assert.ok(Math.abs(Number(detailRequests.at(-1)!.searchParams.get('x')) + 512) < 6, '1024px mixed preview uses the same global art coordinates');
+  if (process.env.EDITOR_DETAILS_SCREENSHOT) await page.locator('#render-preview-dialog').screenshot({ path: process.env.EDITOR_DETAILS_SCREENSHOT });
   await page.getByRole('button', {name:'Close isometric preview',exact:true}).click();
   await page.locator('#paint-mode').selectOption('draft');
   await page.locator('#refresh-osm').click();
