@@ -4,6 +4,8 @@
 
 Publish a region from the local editor to Cloudflare Workers Static Assets and return a public map link. Publish the available mixed imagery without requiring final painting or R2.
 
+Use one Worker and one public site. Each region has a path such as `/tel-aviv`; do not create a Worker or subdomain per region. **Publish region** prepares only the selected region and retains the previous releases of all other regions in the site's asset manifest. Cloudflare reuses unchanged uploaded assets; a new site version does not require re-uploading every region.
+
 ## Agreed behavior
 
 - Publish compatible detailed paintings first, a compatible whole-area draft underneath, and raw renders in remaining gaps. Match the editor's mixed-preview selection, including its camera, render-provenance and painting-style checks.
@@ -25,6 +27,7 @@ Preparing is reversible and does not update the public site. Publish is an expli
 
 - Put tiles and region metadata at same-origin `/regions/<region-id>/...`; preserve the existing AVIF pyramid and tile indices. Include any supported fallback assets referenced by those indices.
 - Bundle all published regions with the Astro viewer in one deployment. Cloudflare replaces the full asset set on deployment, so publishing one region must not omit earlier regions.
+- Keep every required path in the new deployment manifest, including unchanged regions. Upload only new or changed content requested by Cloudflare; never regenerate another region merely because the selected region is being published. The 20,000-file Free limit applies to the combined site's manifest.
 - Use a persistent, ignored local publication archive separate from `data/web/`, `data/web-state/` and expensive derived sources. Stage candidates separately and update the local successful-release record only after deployment succeeds. Retain the candidate and previous release on failures.
 - Every candidate must be complete locally. Rebuild from available source artifacts or recover required previously published files from the configured public site; fail clearly if required files cannot be recovered. Do not assume the incremental export cache contains a complete region, or delete published-state records to force an export.
 - Configure the build and dev overlay to read same-origin static region files without `TILES_ORIGIN`, an R2 bucket or R2 credentials. Keep old R2 data and state intact; no remote deletion or automatic migration.
@@ -39,6 +42,7 @@ Use the existing content hashes for tile cache invalidation and short caching fo
 Before invoking Wrangler, check the complete staged site's asset count and each file's size. Enforce the Workers Free limits of 20,000 assets and 25 MiB per asset, allowing for the viewer and deployment control files according to Wrangler's asset handling. Report the count and offending files clearly and leave the live deployment unchanged when limits are exceeded. Never silently drop regions or tiles to fit.
 
 Limits verified against https://developers.cloudflare.com/workers/platform/limits/#static-assets on 2026-11-13.
+Asset reuse and complete-manifest requirements verified against https://developers.cloudflare.com/workers/static-assets/direct-upload/#upload-manifest on 2026-11-13.
 
 ## Scope
 
