@@ -30,14 +30,18 @@ export class PublicationManager {
     const ids = await readdir(this.directory).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     let active: PublicationJob | null = null, latest: PublicationJob | null = null;
     for (const id of ids.filter(id => BUILD_ID.test(id))) {
-      const job = await this.readJob(id);
+      let job = await this.readJob(id);
       if (job.status === 'running') {
         // A live descendant retains the lock even if its supervisor was interrupted.
         if (publicationAlive(job.pid) || buildGroupAlive(job.pid)) active = job;
         else {
           const lock = await readJson<{ pid: number; token: string }>(this.builds.lockPath).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
           if (!job.pid && lock && publicationAlive(lock.pid)) active = job;
-          else { job.status = 'interrupted'; job.message = 'Publication worker stopped. Retry preparation or publishing.'; job.finishedAt = new Date().toISOString(); await this.writeJob(job); }
+          else {
+            // The worker can finish between the first read and the liveness check.
+            job = await this.readJob(id);
+            if (job.status === 'running') { job.status = 'interrupted'; job.message = 'Publication worker stopped. Retry preparation or publishing.'; job.finishedAt = new Date().toISOString(); await this.writeJob(job); }
+          }
         }
       }
       const log = await open(join(this.jobDirectory(id), 'output.log'), 'r').catch(error => { if (error.code === 'ENOENT') return null; throw error; });

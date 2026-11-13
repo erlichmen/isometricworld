@@ -103,3 +103,22 @@ test('worker prepares without deploying, deploys explicitly, and preserves candi
   await assert.rejects(manager.start('publish', id, revision), /stale/);
   await builds.withSaveLock(async () => {});
 });
+test('status recovery rereads a terminal publication after a stale running read', async t => {
+  const root = await fixture(t), manager = new PublicationManager(new BuildManager(root));
+  const publication = { id, region: 'sample', directory: join(root, 'candidate'), revision: '1'.repeat(64), areas: ['sample'], excluded: [], coverage: { painted: 1, draft: 0, raw: 0 }, files: 4, bytes: 100, path: '/sample', url: 'https://example.test/sample' };
+  const running: PublicationJob = { id, region: 'sample', revision: publication.revision, action: 'prepare', status: 'running', pid: 2147483647, startedAt: new Date().toISOString(), log: '' };
+  const completed: PublicationJob = { ...running, status: 'succeeded', finishedAt: new Date().toISOString(), publication };
+  await mkdir(manager.jobDirectory(id), { recursive: true });
+  await manager.writeJob(running);
+  const read = manager.readJob.bind(manager);
+  let reads = 0;
+  manager.readJob = async value => {
+    if (++reads === 1) { await manager.writeJob(completed); return { ...running }; }
+    return read(value);
+  };
+  const snapshot = await manager.snapshot('sample');
+  assert.equal(snapshot.active, null);
+  assert.deepEqual(snapshot.job, completed);
+  assert.deepEqual(await read(id), completed);
+  assert.equal(reads, 2);
+});

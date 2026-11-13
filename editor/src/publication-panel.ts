@@ -42,8 +42,9 @@ export function setupPublicationPanel(context: () => { region: string | null; re
   get('preview-publication').addEventListener('click', async () => {
     const publication = state.job?.region === context().region ? state.job.publication : undefined;
     if (!publication) return;
+    error = ''; update();
     const preview = window.open('about:blank', '_blank'); if (preview) preview.opener = null;
-    try { const result = await request<{ url: string }>('/preview', { id: publication.id }); if (preview) preview.location.href = result.url; }
+    try { const result = await request<{ url: string }>('/preview', { id: publication.id }); if (preview) preview.location.href = result.url; update(); }
     catch (e) { preview?.close(); error = (e as Error).message; update(); }
   });
   get('copy-publication-link').addEventListener('click', () => { void navigator.clipboard.writeText(get<HTMLAnchorElement>('publication-link').href).catch(() => { error = 'Could not copy link. Select and copy the public link.'; update(); }); });
