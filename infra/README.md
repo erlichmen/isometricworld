@@ -19,8 +19,11 @@ Terraform 1.11+ is required for ephemeral values and the REST provider's write-o
 Provider versions and hashes are pinned in `.terraform.lock.hcl`.
 
 Create a [Cloudflare custom API token](https://dash.cloudflare.com/profile/api-tokens) scoped to this
-account, with **Account → Workers R2 Storage → Edit**, **Workers Scripts → Edit**, and
-**Notifications → Edit**. Set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the root `.env`.
+account, with **Workers R2 Storage → Edit**, **Workers → Admin**, and **Notifications → Edit**.
+The newer Workers Admin role is needed to create the Worker; Workers Editor only updates existing
+Workers. **Workers Scripts (Legacy) → Edit** also remains supported as an alternative. Scope these
+permissions to this account; this does not require an account-wide administrator role.
+Set `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` in the root `.env`.
 Wrangler OAuth is sufficient for the publisher but its token format is not accepted by the native
 Terraform provider; it also lacks notification-policy permissions.
 
