@@ -1,0 +1,2 @@
+budget_alert_emails = ["you@example.com"]
+budget_thresholds_usd = [1, 5]

@@ -67,6 +67,10 @@ while you pan), `#metro` (whole region).
 
 ## Hosting
 
+Cloudflare infrastructure and the $1/$5 account-wide budget alerts are configured in
+[`infra/`](infra/README.md). Terraform manages the existing bucket and Worker identity; Wrangler
+deploys application code, and the publisher uploads regions. Budget alerts do not stop R2 charges.
+
 **One Cloudflare Worker, independently published R2 regions.** Region paths such as
 `/israel-center` and city aliases such as `/tel-aviv-yafo` resolve to that region's current release.
 Publishing a brand-new region makes its URL available without redeploying the shared Worker.

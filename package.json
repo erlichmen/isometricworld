@@ -24,6 +24,8 @@
     "build": "npm -w web run build",
     "typecheck": "npm -w pipeline run typecheck && npm -w web run astro -- check",
     "publish": "npm -w pipeline run publish --",
+    "infra": "tsx infra/run.ts",
+    "test:infra": "node --import tsx --test infra/test/*.test.ts",
     "deploy": "npm -w pipeline exec -- tsx src/deploy.ts"
   },
   "allowScripts": {

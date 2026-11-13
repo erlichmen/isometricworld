@@ -11,6 +11,12 @@ editor/dist/
 editor/.astro/
 .playwright-mcp/
 .wrangler/
+infra/.terraform/
+infra/*.tfstate*
+infra/*.tfplan
+infra/*.tfvars
+infra/*.tfvars.json
+infra/crash.log
 pipeline/page/dist/
 
 # Pipeline data and static publication archives: local only; back up sources and successful releases.
