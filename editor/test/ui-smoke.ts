@@ -10,6 +10,7 @@ import { WORLD } from "../../shared/src/index.ts";
 import { WorldStore } from "../server/store.ts";
 import sharp from "sharp";
 import type { BuildJob } from "../server/builds.ts";
+import type { PublicationSnapshot } from '../server/publications.ts';
 import type { PaintStyle } from '../../pipeline/src/paint-style.ts';
 
 const root = await mkdtemp(join(tmpdir(), "world-editor-ui-"));
@@ -54,7 +55,25 @@ try {
   const eventOrigin = `http://127.0.0.1:${(eventServer.address() as AddressInfo).port}`;
   const previewImage = await sharp({ create: { width: 2048, height: 1024, channels: 3, background: "#8b9b7e" } }).webp().toBuffer();
   const copernicus = "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved";
-  await page.route("**/api/editor/publications**", route => route.fulfill({ json: { active: null, job: null } }));
+  let publications: PublicationSnapshot = { active: null, job: null }, publishStarts = 0;
+  await page.route('**/api/editor/publications**', async route => {
+    const action = new URL(route.request().url()).pathname.split('/').at(-1);
+    if (route.request().method() === 'GET') { await route.fulfill({ json: publications }); return; }
+    const value = route.request().postDataJSON();
+    if (action === 'preview') { await route.fulfill({ json: { url: 'http://127.0.0.1:4322/publication-preview-fixture' } }); return; }
+    assert.equal(value.revision, (await store.snapshot()).revision);
+    if (action === 'prepare') {
+      const job = { id: '66666666-6666-4666-8666-666666666666', region: value.region, revision: value.revision, action: 'prepare' as const, status: 'running' as const, startedAt: new Date().toISOString(), log: 'Preparing static assets' };
+      publications = { active: job, job }; await route.fulfill({ status: 202, json: job }); return;
+    }
+    assert.equal(action, 'publish'); publishStarts++;
+    assert.equal(value.id, publications.job!.publication!.id);
+    const job = { ...publications.job!, action: 'publish' as const, status: publishStarts === 1 ? 'failed' as const : 'succeeded' as const,
+      message: publishStarts === 1 ? 'Fixture deployment failure' : undefined,
+      publication: { ...publications.job!.publication!, ...(publishStarts > 1 ? { url: 'https://fixture.workers.dev/israel-center' } : {}) } };
+    publications = { active: null, job }; await route.fulfill({ status: 202, json: job });
+  });
+  await page.context().route('**/publication-preview-fixture', route => route.fulfill({ contentType: 'text/html', body: '<p>Prepared map fixture</p>' }));
   await page.route("**/api/editor/builds**", async route => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/selection')) {
@@ -161,6 +180,34 @@ try {
     assert.equal(await page.locator('#properties input[name="id"]').inputValue(), WORLD.cities[WORLD.defaultCity].region, 'invalid or missing selections fall back to the default region');
   }
   await page.locator(".leaflet-tile-loaded").first().waitFor();
+  await page.locator('#prepare-publication').click();
+  await page.getByText(/Preparing israel-center/).waitFor();
+  assert.equal(await page.locator('#publish-publication').isDisabled(), true);
+  assert.equal(await page.locator('#new-region').isDisabled(), true, 'publication shares mutation locks');
+  const publicationJob = publications.job!;
+  publicationJob.status = 'succeeded';
+  publicationJob.publication = { id: '77777777-7777-4777-8777-777777777777', region: 'israel-center', directory: '/fixture', revision: publicationJob.revision,
+    areas: ['rothschild'], excluded: ['tlv-core'], coverage: { painted: 1, draft: 2, raw: 3 }, files: 100, bytes: 1048576, path: '/israel-center' };
+  publications.active = null;
+  await page.waitForFunction(() => !(document.querySelector('#publish-publication') as HTMLButtonElement).disabled);
+  assert.equal(publishStarts, 0, 'preparation must never deploy automatically');
+  assert.match(await page.locator('#publication-summary').textContent() ?? '', /Painted 1 · draft 2 · raw 3/);
+  await page.reload();
+  await page.waitForFunction(() => !(document.querySelector('#preview-publication') as HTMLButtonElement).disabled);
+  const popupReady = page.waitForEvent('popup');
+  await page.locator('#preview-publication').click();
+  const popup = await popupReady;
+  await popup.getByText('Prepared map fixture').waitFor(); await popup.close();
+  await page.locator('#publish-publication').click();
+  await page.getByText('failed: Fixture deployment failure', { exact: true }).waitFor();
+  assert.equal(await page.locator('#publish-publication').isDisabled(), false, 'failed deploy retains prepared retry');
+  await page.locator('#publish-publication').click();
+  await page.locator('#publication-link').waitFor();
+  assert.equal(await page.locator('#publication-link').getAttribute('href'), 'https://fixture.workers.dev/israel-center');
+  assert.equal(await page.locator('#copy-publication-link').isVisible(), true);
+  assert.equal(publishStarts, 2);
+  publications = { active: null, job: null }; await page.reload();
+  await page.getByText('All changes saved', { exact: true }).waitFor();
   assert.ok(tileRequests > 0, "the geographic workspace must load its background map");
   assert.equal(await page.getByRole("link", { name: "© OpenStreetMap contributors", exact: true }).isVisible(), true);
   await page.getByRole("searchbox", { name: "Place or address", exact: true }).fill("Haifa");

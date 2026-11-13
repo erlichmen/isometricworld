@@ -1,7 +1,8 @@
-// Cloudflare Workers static site: only the built pages (web/dist, a few hundred KB).
-// Map tiles and region data are served from R2 (pipeline/src/hosting.ts), not from here.
+// One Cloudflare Worker for the viewer and every published region.
+// Static publishing overrides assets.directory with the prepared candidate's complete site bundle.
+// Legacy R2 builds use web/dist and load map data separately.
 // worker/index.ts runs only for /p/* (first-party Pirsch Analytics proxy; secret PIRSCH_ACCESS_KEY).
-// Deploy with `npm run deploy` (needs SITE_DOMAIN in .env).
+// Deploy with `npm run deploy -- <publication-id>`; SITE_DOMAIN is optional for static publishing.
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "isometricworld",

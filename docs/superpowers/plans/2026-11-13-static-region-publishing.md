@@ -83,4 +83,8 @@ Preparation and deployment functions run while caller holds the existing BuildMa
 
 ## Progress
 
-- Plan created; user approved single-worker mixed-map-only direction. Implementation pending.
+- User approved single-worker mixed-map-only direction.
+- Task 1 implemented in c4c4e58; fixes in 3c91f96; fixture tests, interruption test and pipeline typecheck passed; core review clean.
+- Task 2 implemented in bef5434 and 56369f2; fixes in b2a2d88; web tests/typecheck/no-R2 build passed; review clean.
+- Task 3 implemented in 50d608a; fixes in 2451654; editor/shared tests, typechecks and editor build passed; review clean.
+- Integration: existing editor browser smoke passed with mocked writes/services. Actual local israel-center publication preparation started through editor; no deployment requested or performed.

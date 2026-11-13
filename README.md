@@ -27,11 +27,14 @@ Needs Node 24+, Chromium (or Chrome: set `CHROME_PATH`), and for the optional st
 
 ```sh
 npm install
-npm run dev        # open http://localhost:<port>/tel-aviv-yafo (port printed by the dev server): the published map, from R2
+npm run editor     # local region editor at http://127.0.0.1:4322
+# After a static publication exists locally:
+npm run dev        # view the last successfully published static archive (port printed by Astro)
 ```
 
-Building the map yourself starts at **Pipeline** below; no API keys are needed except your own Cloudflare
-login for publishing (`.env.example`).
+Building the map yourself starts at **Pipeline** below. Prepare and preview a publication from the editor;
+only deployment needs your Cloudflare login (`.env.example`). A prepared candidate can also be opened
+with `STATIC_PUBLICATION_DIR=/absolute/path/to/candidate npm run dev` before deployment.
 
 **Adding a city** (for people and coding agents): see [AGENTS.md](AGENTS.md): what to research, which open
 datasets and licences are acceptable, code changes, pipeline commands and checks. Sources and credit lines:
