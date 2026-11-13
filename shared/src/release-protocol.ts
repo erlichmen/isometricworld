@@ -3,16 +3,17 @@ export interface RegionAlias { version: 1; region: string }
 export interface RegionPointer extends RegionAlias { id: string; routes: string[]; home: string }
 
 export const isRegionSlug = (value: unknown): value is string => typeof value === 'string' && value.length <= 100 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
+export const isPublicRouteSlug = (value: unknown): value is string => isRegionSlug(value) && value !== 'p' && value !== 'releases';
 export const isReleaseId = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 
 function shape(value: unknown, keys: string[]): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
 export function parseRegionAlias(value: unknown): RegionAlias | undefined {
-  if (shape(value, ['version', 'region']) && value.version === 1 && isRegionSlug(value.region)) return value as unknown as RegionAlias;
+  if (shape(value, ['version', 'region']) && value.version === 1 && isPublicRouteSlug(value.region)) return value as unknown as RegionAlias;
 }
 export function parseRegionPointer(value: unknown, expectedRegion?: string): RegionPointer | undefined {
-  if (!shape(value, ['version', 'region', 'id', 'routes', 'home']) || value.version !== 1 || !isRegionSlug(value.region) || (expectedRegion !== undefined && value.region !== expectedRegion) || !isReleaseId(value.id) || !Array.isArray(value.routes) || !value.routes.every(isRegionSlug) || new Set(value.routes).size !== value.routes.length || !value.routes.includes(value.region) || !isRegionSlug(value.home) || !value.routes.includes(value.home)) return;
+  if (!shape(value, ['version', 'region', 'id', 'routes', 'home']) || value.version !== 1 || !isPublicRouteSlug(value.region) || (expectedRegion !== undefined && value.region !== expectedRegion) || !isReleaseId(value.id) || !Array.isArray(value.routes) || !value.routes.every(isPublicRouteSlug) || new Set(value.routes).size !== value.routes.length || !value.routes.includes(value.region) || !isPublicRouteSlug(value.home) || !value.routes.includes(value.home)) return;
   return value as unknown as RegionPointer;
 }
 

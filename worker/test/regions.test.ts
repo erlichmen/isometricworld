@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import worker from '../index.ts';
 import type { RegionBucket } from '../regions.ts';
-import { parseRegionAlias, parseRegionPointer, publicReleaseKey } from '../../shared/src/release-protocol.ts';
+import { isPublicRouteSlug, parseRegionAlias, parseRegionPointer, publicReleaseKey } from '../../shared/src/release-protocol.ts';
 import { deployWorker } from '../../pipeline/src/deploy.ts';
 
 const alpha = '00000000-0000-4000-8000-000000000001', beta = '00000000-0000-4000-8000-000000000002';
@@ -101,6 +101,12 @@ test('shared protocol validates exact metadata and all built public path forms',
   assert.ok(parseRegionPointer({ version: 1, region: 'alpha', id: alpha, routes: ['alpha', 'city'], home: 'city' }));
   assert.equal(parseRegionPointer({ version: 1, region: 'alpha', id: alpha, routes: ['alpha', 'alpha'], home: 'alpha' }), undefined);
   assert.equal(parseRegionAlias({ version: 1, region: 'alpha', extra: true }), undefined);
+  for (const region of ['p', 'releases']) {
+    assert.equal(isPublicRouteSlug(region), false);
+    assert.equal(parseRegionAlias({ version: 1, region }), undefined);
+    assert.equal(parseRegionPointer({ version: 1, region, id: alpha, routes: [region], home: region }), undefined);
+    assert.equal(parseRegionPointer({ version: 1, region: 'alpha', id: alpha, routes: ['alpha', region], home: 'alpha' }), undefined);
+  }
   for (const name of ['site/_astro/MapPage.astro_astro_type_script_index_0_lang.123abc.js', 'site/alpha/index.html', 'site/alpha.html', 'site/og/alpha.jpg', 'site/site.webmanifest', 'regions/alpha/data/world.json', 'regions/alpha/data/roads.a123.json', 'regions/alpha/data/tiles-map.123abc.json', 'regions/alpha/preview/alpha-port.12ab.avif']) assert.ok(publicReleaseKey(`/releases/${alpha}/${name}`), name);
   for (const name of ['site//alpha.html', 'site/../alpha.html', 'site/alpha%2f.html', 'site/_headers', 'regions/alpha/data/source.json', 'regions/alpha/tiles/photo/8/1/2.avif']) assert.equal(publicReleaseKey(`/releases/${alpha}/${name}`), undefined, name);
 });
