@@ -11,6 +11,7 @@ Use one Worker and one public site. Each region has a path such as `/tel-aviv`; 
 - Publish compatible detailed paintings first, a compatible whole-area draft underneath, and raw renders in remaining gaps. Match the editor's mixed-preview selection, including its camera, render-provenance and painting-style checks.
 - Preserve region origins, headings, tile coordinates and existing artwork. Publishing never starts image generation.
 - Retain the existing public viewer's pan/zoom, traffic, borders, credits and deep links.
+- Export only the mixed map layer for static publications. Omit the separate raw-render toggle and its tiles to conserve the shared asset allowance. Preserve AVIF; do not duplicate the pyramid in another format.
 - Keep the editor and its API local. Deploy only the public viewer and its generated map assets.
 
 ## User flow
