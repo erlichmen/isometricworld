@@ -43,6 +43,14 @@ Select an area, save your changes, and click **Build isometric preview** in its 
 
 New raw builds render 2560 × 2560 detail tiles at 10 cm/pixel, covering the same 256 m squares as before. The preview loads a Deep Zoom pyramid progressively and retains native detail as you zoom; its small WebP overview remains available for compatibility. Source tiles are snapshotted per build and 512-pixel preview tiles are composed and cached on demand. Standard 1024 × 1024 renders at 25 cm/pixel and 256 × 256 height passes remain the painter inputs, so the detail preview adds no AI work. Existing image-only previews still open normally. Higher pixel density does not add surveyed detail to schematic models or OSM geometry.
 
+Pause the mouse over the isometric preview to inspect downloaded OSM building/street details. The
+local server uses the saved camera and height pass to locate the visible surface, then matches OSM
+building footprints or a nearby street. Names, mapped addresses, building types, levels and heights
+appear only when present in the downloaded tags; nearby streets are labelled explicitly. No coordinates
+are displayed and no external geocoding or OSM requests are made. Empty pixels, unmatched features and
+older previews without matching source geometry have no tooltip. The tooltip hides while dragging or
+zooming and does not intercept tile selection. This feature is local to the editor artwork preview.
+
 Use **Refresh OSM data** beside the build button to download buildings/trees, roads and ground features from OpenStreetMap again, bypassing both complete files and cached Overpass patches. It then rebuilds terrain, scene and the raw preview. The normal build continues reusing downloaded data. Refresh uses the same saved-area checks, global job lock and live stage/log updates; failed jobs offer **Retry OSM refresh**. Each complete dataset is replaced atomically only after all its patches succeed, so an upstream failure leaves that dataset's previous complete file intact. Existing municipal/terrain downloads, paintings and published state are retained. Re-analyze local style and create a new draft when you want painting to reflect the refreshed data. This does not clear the separate one-hour OSM feature-inspector cache.
 
 The CLI equivalent is `npm run fetch -- <area> --refresh-osm`, followed by the normal ground, scene and render steps (`--force` for existing render tiles).
