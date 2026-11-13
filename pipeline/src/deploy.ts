@@ -4,16 +4,20 @@
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { pathToFileURL } from "node:url";
+import { BuildManager } from "../../editor/server/builds.ts";
 import { ROOT } from "./paths.ts";
 
 export async function deployWorker(options: {
   yes: boolean; domain?: string; confirm: () => Promise<boolean>;
   run: (command: string, args: string[], env?: NodeJS.ProcessEnv) => number;
-}): Promise<number> {
+}, root = ROOT): Promise<number> {
   if (!options.yes && !await options.confirm()) return 0;
-  const built = options.run('npm', ['run', 'build'], { ...process.env, SHARED_WORKER_BUILD: '1', STATIC_PUBLICATION_DIR: undefined });
-  if (built !== 0) return built;
-  return options.run('npx', ['wrangler', 'deploy', ...(options.domain ? ['--domain', options.domain] : [])]);
+  const builds = new BuildManager(root), lock = await builds.acquirePublicationLock();
+  try {
+    const built = options.run('npm', ['run', 'build'], { ...process.env, SHARED_WORKER_BUILD: '1', STATIC_PUBLICATION_DIR: undefined });
+    if (built !== 0) return built;
+    return options.run('npx', ['wrangler', 'deploy', ...(options.domain ? ['--domain', options.domain] : [])]);
+  } finally { await builds.release(lock.token); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

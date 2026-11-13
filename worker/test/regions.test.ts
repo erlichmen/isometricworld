@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,7 @@ import worker from '../index.ts';
 import type { RegionBucket } from '../regions.ts';
 import { isPublicRouteSlug, parseRegionAlias, parseRegionPointer, publicReleaseKey } from '../../shared/src/release-protocol.ts';
 import { deployWorker } from '../../pipeline/src/deploy.ts';
+import { BuildManager } from '../../editor/server/builds.ts';
 
 const alpha = '00000000-0000-4000-8000-000000000001', beta = '00000000-0000-4000-8000-000000000002';
 function fixture() {
@@ -131,19 +133,61 @@ test('preserves analytics endpoints before R2 routing', async t => {
   assert.deepEqual(f.reads, []);
 });
 
-test('shared Worker deployment requires confirmation and a successful build', async () => {
+test('shared Worker deployment requires confirmation and a successful build', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'worker-deploy-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const builds = new BuildManager(root);
   const calls: unknown[] = [];
   const run = (command: string, args: string[], env?: NodeJS.ProcessEnv) => {
+    assert.ok(existsSync(builds.lockPath), 'build and Wrangler retain the shared lock');
     if (command === 'npm') { assert.equal(env?.SHARED_WORKER_BUILD, '1'); assert.equal(env?.STATIC_PUBLICATION_DIR, undefined); }
     calls.push([command, args]); return 0;
   };
-  assert.equal(await deployWorker({ yes: false, confirm: async () => false, run }), 0);
+  assert.equal(await deployWorker({ yes: false, confirm: async () => false, run }, root), 0);
   assert.equal(calls.length, 0);
-  assert.equal(await deployWorker({ yes: true, confirm: async () => { throw Error('unexpected prompt'); }, run, domain: 'map.example' }), 0);
+  assert.equal(existsSync(builds.lockPath), false);
+  assert.equal(await deployWorker({ yes: true, confirm: async () => { throw Error('unexpected prompt'); }, run, domain: 'map.example' }, root), 0);
   assert.deepEqual(calls, [['npm', ['run', 'build']], ['npx', ['wrangler', 'deploy', '--domain', 'map.example']]]);
+  await builds.withSaveLock(async () => {});
   calls.length = 0;
-  assert.equal(await deployWorker({ yes: false, confirm: async () => true, run: (command, args) => { calls.push([command, args]); return 1; } }), 1);
+  assert.equal(await deployWorker({ yes: false, confirm: async () => {
+    assert.equal(existsSync(builds.lockPath), false, 'confirmation precedes lock acquisition'); return true;
+  }, run: (command, args) => { calls.push([command, args]); return 1; } }, root), 1);
   assert.deepEqual(calls, [['npm', ['run', 'build']]]);
+  await builds.withSaveLock(async () => {});
+});
+
+test('an existing publication lock blocks deployment commands but not cancellation', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'worker-deploy-busy-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const builds = new BuildManager(root), lock = await builds.acquirePublicationLock();
+  let calls = 0;
+  const run = () => { calls++; return 0; };
+  assert.equal(await deployWorker({ yes: false, confirm: async () => false, run }, root), 0);
+  await assert.rejects(deployWorker({ yes: true, confirm: async () => true, run }, root), /active/);
+  assert.equal(calls, 0);
+  assert.equal(JSON.parse(await readFile(builds.lockPath, 'utf8')).token, lock.token);
+  await builds.release(lock.token);
+});
+
+test('build and Wrangler failures release the deployment lock', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'worker-deploy-failure-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const builds = new BuildManager(root);
+  for (const failedCommand of ['npm', 'npx']) for (const throws of [false, true]) {
+    const calls: string[] = [];
+    const result = deployWorker({ yes: true, confirm: async () => true, run: command => {
+      assert.ok(existsSync(builds.lockPath));
+      calls.push(command);
+      if (command !== failedCommand) return 0;
+      if (throws) throw new Error('command failed');
+      return 2;
+    } }, root);
+    if (throws) await assert.rejects(result, /command failed/);
+    else assert.equal(await result, 2);
+    assert.deepEqual(calls, failedCommand === 'npm' ? ['npm'] : ['npm', 'npx']);
+    await builds.withSaveLock(async () => {});
+  }
 });
 
 test('deployment npm script forwards --yes to its command', async t => {
