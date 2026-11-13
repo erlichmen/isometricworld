@@ -18,7 +18,15 @@ Paint selected tiles individually at the normal painter's full tile resolution u
 
 Use deterministic tile order and the existing quality checks and error reporting. Record completed tiles as they finish and report completed/selected progress. A failure must not replace a successful preview tile with incomplete output. Keep successful results available if another selected tile fails.
 
-Show the results in their original positions over the raw preview, preserving the area's framing, pan/zoom and tile selection coordinates. Use a deep-zoom preview so the user can inspect the painted tiles closely. Tiles that were not selected, or have not finished, remain raw. Keep the existing credits, including Painted with AI, visible.
+Show one mixed preview in the original map positions, preserving the area's framing, pan/zoom and tile selection coordinates. Use this priority for every location:
+
+1. A ready detailed painted tile, including completed tiles from the current job, compatible earlier selected-tile jobs and the selected final painting. Prefer the newest compatible result for a coordinate.
+2. A compatible whole-area draft painting, if one is available, aligned to its recorded framing.
+3. The raw render wherever neither kind of painting covers the location.
+
+Do not hide ready painted tiles merely because another job is now selected or running. A single whole-area draft may provide the base image, but it must not replace or conceal ready detailed tile paintings. If no whole-area draft exists, painted tiles appear directly beside unpainted raw tiles. As more tiles finish, replace only their locations and preserve the current viewport. Use a deep-zoom preview so the user can inspect detailed painted tiles closely even when the base is a low-resolution overview. Keep the existing credits, including Painted with AI, visible.
+
+Only combine results belonging to the same area, render bounds/camera and current painting style. Track the source of each ready tile and draft through the existing job metadata and framing; exclude stale or incompatible artwork rather than silently mixing locations or styles. Preserve old preview files and final paintings.
 
 Each job records its selected tile list and stores its preview artwork separately. This mode does not update final painting selection, overwrite final artwork, publish or deploy. Independently painted tiles are previews: their shared edges are not guaranteed to match as final overlapping-window paintings do.
 
@@ -32,7 +40,7 @@ Keep the UI additions in the editor and reuse the existing paint-input, painter,
 
 ## Verification
 
-Fixture tests must cover selecting and deselecting tiles, coordinate conversion with negative origins and detail previews, server rejection of invalid selections, correct worker dispatch, one image-generation invocation per selected tile, saved style reuse, progress updates, business-sign restoration, isolated outputs and preservation of unselected tiles/final artwork. Browser checks must cover pan versus click, zoom alignment, disabled/enabled controls and viewing completed selected paints. Run editor and pipeline typechecks plus the affected existing tests.
+Fixture tests must cover selecting and deselecting tiles, coordinate conversion with negative origins and detail previews, server rejection of invalid selections, correct worker dispatch, one image-generation invocation per selected tile, saved style reuse, progress updates, business-sign restoration, isolated outputs and preservation of unselected tiles/final artwork. Test all mixed-preview priorities, reuse across compatible jobs, detailed tiles over a whole-area draft, raw gaps without a draft, exclusion of stale/incompatible results and preservation of the viewport during updates. Browser checks must cover pan versus click, zoom alignment, disabled/enabled controls and viewing completed selected paints. Run editor and pipeline typechecks plus the affected existing tests.
 
 Do not use live image-generation calls for automated tests. Use fixtures for the first verification, then let the user choose real tiles to paint.
 
