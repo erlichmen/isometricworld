@@ -45,7 +45,7 @@ This is an npm-workspaces monorepo: `web/` is the public viewer, `pipeline/` bui
 Run `npm run editor` and open http://127.0.0.1:4322 to inspect OSM features, create regions, draw areas,
 configure city views and build raw isometric previews. Select a saved area and use **Build isometric preview**;
 stage progress, logs and a zoomable result appear in the editor. Painting automatically classifies the area's local architecture and vegetation; review its instructions and choose a quick whole-area draft, one detailed style-test patch, selected tile previews or the final tiled painting (Codex CLI and ChatGPT login required). Counts, logs and previews update live. Changes stay in a draft until saved; existing map cameras are protected.
-Ready painted tiles appear over a compatible whole-area draft, with raw imagery filling any gaps; select individual tiles in the preview to paint them in detail. See [editor/README.md](editor/README.md) for editing, checks and limitations. The editor does not publish or deploy.
+Ready painted tiles appear over a compatible whole-area draft, with raw imagery filling any gaps; select individual tiles in the preview to paint them in detail. Prepare a region publication, preview the public viewer, then explicitly publish it to Cloudflare. See [editor/README.md](editor/README.md) for editing, checks and limitations.
 
 `shared/src/world.json` is the one table of places, shared by the pipeline, editor and site.
 `pipeline/src/places.ts` and `pipeline/src/areas.ts` retain their existing exports for callers.
@@ -64,15 +64,47 @@ while you pan), `#metro` (whole region).
 
 ## Hosting
 
-**Site:** Cloudflare Workers static assets (`wrangler.jsonc`).
-Build `npm run build`, deploy `npm run deploy` (builds, then `wrangler deploy` on `SITE_DOMAIN` from `.env`).
-Only the built pages go there.
+**Default: one Cloudflare Worker with static pages and map tiles.** Each region has its own path,
+such as `/israel-center`; named city paths such as `/tel-aviv-yafo` still work. No R2 bucket is needed.
+
+In the local editor, save your changes and use **Prepare publication** for a region. Preparation takes
+its compatible painted tiles, then a whole-area draft, then raw renders in remaining gaps. Unbuilt
+areas are listed as excluded; invalid existing builds must be fixed before publishing. It does not
+start painting. Open the prepared public viewer locally, then explicitly click **Publish** to deploy.
+
+The CLI uses the same flow:
+
+```sh
+npm run publish -- israel-center --prepare-only  # prepare and validate; no upload
+npm run deploy -- <publication-id>              # deploy that prepared publication; asks first
+# Or prepare and ask to deploy in one command:
+npm run publish -- israel-center
+```
+
+Authenticate using `npx wrangler login` or a Workers deployment API token. `CLOUDFLARE_ACCOUNT_ID`
+selects your account. `SITE_DOMAIN` is optional; without it, use the Worker's `workers.dev` address.
+Preparation and local previews need neither credentials nor `TILES_ORIGIN`.
+
+Publications stay under `data/publications/`: immutable candidate releases and a pointer to the last
+successful deployment. **Back up this directory along with your source artwork.** Publishing a region
+retains the last published versions of other regions in the deployment manifest; unchanged files are
+reused by Cloudflare. Other regions are not regenerated. Failed preparations/deployments retain prior
+successful state and source files. Existing R2 publications are not automatically imported.
+
+Static publications include only the mixed map layer, with AVIF tiles across all zoom levels. The
+separate raw-view toggle and legacy WebP pyramid are omitted. Preparation checks the entire site's
+20,000-file allowance and 25 MiB per-file limit before deployment. All regions share this allowance.
 
 **Analytics:** Pirsch (cookie-free), proxied first-party by the site's Worker (`worker/index.ts`, only
 `/p/*`; snippet in `web/src/components/MapPage.astro`, production builds only). Set the access key once
 (Pirsch → Settings → Integration → Add Client, type "Access Key"): `npx wrangler secret put PIRSCH_ACCESS_KEY`.
 
-### Map data (R2)
+### Legacy map data (R2)
+
+The original R2 workflow remains available explicitly through `npm run publish -- <region> --legacy-r2`.
+After an R2 publish, rebuild and deploy the legacy viewer with `npm run build` and
+`npm -w pipeline exec tsx src/deploy.ts`; these commands require the R2 settings below. The normal
+`npm run deploy -- <publication-id>` command deploys a prepared static publication instead.
 
 Map data is not in git or `web/public`. It lives in the R2 bucket `isometricworldtiles` (Cloudflare account
 `CLOUDFLARE_ACCOUNT_ID`), served under `regions/<region>/` from its public origin `TILES_ORIGIN` (`.env`,
@@ -84,13 +116,13 @@ data/derived/<area>/{render,paint,height}   sources (local only; expensive: back
         ▼
 data/web/regions/<region>/                  local cache = unpublished changes
         │ npm run dev                        dev server serves the cache, redirects everything else to R2
-        │ npm run publish -- <region>        upload (asks [y/N]), check, record state, empty the cache
+        │ npm run publish -- <region> --legacy-r2  upload (asks [y/N]), check, record state, empty the cache
         ▼
 R2 isometricworldtiles/regions/<region>/    production (dev and deployed builds read it)
-        │ npm run deploy                     rebuild the site: pages pick up the new file names and previews
+        │ legacy viewer build + deploy       pages pick up the new file names and previews
 ```
 
-- **Deploy after every publish.** Each page is built with the published `world.json`: it preloads the
+- **Redeploy the legacy viewer after every R2 publish.** Each page is built with the published `world.json`: it preloads the
   content-hashed files named there and shows the city preview from it. Without a redeploy the site still
   works (the viewer reads the live `world.json`), but the preloads miss and the preview shows the old view.
 
@@ -101,7 +133,7 @@ R2 isometricworldtiles/regions/<region>/    production (dev and deployed builds 
   the fallback for browsers without AVIF.
 - Export works without the cache: lower zoom levels that need an unchanged neighbour fetch it from R2.
   Exports stack until you publish (`data/web/<region>.state.json`); deleting `data/web/` drops unpublished
-  work and nothing else. Deleting `data/web-state/<region>.json` makes the next export rebuild everything.
+  work and nothing else. Keep `data/web-state/<region>.json`: it records the published state.
 - Publish uses the wrangler login (`npx wrangler login`) or `CLOUDFLARE_API_TOKEN`. The Cloudflare API allows
   ~4 uploads/s: a whole region (~9k files) takes ~40 min once; later publishes carry only changes.
   `--keep` leaves the cache in place, `--yes` skips the question.
@@ -132,7 +164,7 @@ npm run render -- tlv-core --detail   # also retain 10 cm/pixel raw tiles; paint
 npm run paint -- tlv-core --near 32.064,34.775 --radius 2   # Codex repaint (optional, slow)
 npm run export -- rothschild tlv-core  # changed web tiles + data into the local cache (all areas of one region)
 npm run dev                            # preview: local cache over production tiles
-npm run publish -- israel-center       # upload the cache to R2 (asks first), then empty it
+npm run publish -- israel-center --prepare-only  # prepare a static mixed-map publication locally
 npm run dev                            # Astro + OpenSeadragon viewer
 pipeline/watch-export.sh &             # re-export every 20 min while painting (preview in dev; publish when happy)
 

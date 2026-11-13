@@ -83,7 +83,31 @@ Full-resolution output remains in `data/derived/<area>/`. The preview image (up 
 
 Automated build tests use fixture pipeline scripts and temporary directories. Browser smoke tests mock build/status/image requests; they verify controls, reload/retry and preview display without launching a real city build or using the public tile service during automated navigation.
 
-Publishing, deployment and OSM uploads are not available from the editor.
+## Publish a region
+
+Save configuration changes, then use the region's **Prepare publication** control. It includes areas
+with compatible completed raw builds, combining detailed painted tiles, a compatible whole-area draft,
+and raw renders in remaining gaps. Unbuilt areas are listed as excluded. Existing invalid builds must
+be fixed before preparation can succeed. Publishing does not start image generation.
+
+Preparation builds the actual public viewer locally and reports coverage, files and bytes. Open
+**Preview publication** to inspect that immutable candidate, then explicitly press **Publish** to deploy.
+Progress and logs survive page reloads; interrupted jobs can be retried. Configuration saves and other
+pipeline jobs use the same lock while preparation or deployment runs. If configuration or source
+selection changes after preparation, prepare again before publishing.
+
+One Cloudflare Worker serves all regions at paths such as `/israel-center`, with named city aliases
+such as `/tel-aviv-yafo`. Publishing one region preserves other regions' previously published versions.
+Only the mixed map layer is exported: AVIF tiles, without the separate raw toggle or duplicate WebP
+pyramid. The 20,000-file Free allowance applies to the whole site; assets over 25 MiB are rejected.
+
+Cloudflare authentication is needed only for deployment (`npx wrangler login` or a Workers deployment
+API token). An optional `SITE_DOMAIN` sets a custom domain; otherwise the public URL uses `workers.dev`.
+No R2 bucket or `TILES_ORIGIN` is required. The editor/API remain local and are never deployed.
+
+Candidates and the last successful deployment pointer live in `data/publications/`; back this up with
+your artwork. Failed operations preserve previous releases and source files. Existing R2 data is not
+automatically migrated. OSM uploads remain outside the editor.
 
 ## Paint selected tiles
 

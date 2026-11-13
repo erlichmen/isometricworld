@@ -13,7 +13,7 @@ editor/.astro/
 .wrangler/
 pipeline/page/dist/
 
-# pipeline data (raw downloads, renders, paintings, export cache, publish state): local only, map data lives on R2
+# Pipeline data and static publication archives: local only; back up sources and successful releases.
 data/
 web/public/regions/
 
