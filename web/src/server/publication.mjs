@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = fileURLToPath(new URL('../../../', import.meta.url));
+const root = import.meta.env?.PUBLICATION_PROJECT_ROOT ?? fileURLToPath(new URL('../../../', import.meta.url));
 const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
 /** Select a prepared candidate, or the last deployed archive for unconfigured local development. */

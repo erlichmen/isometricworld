@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { build } from 'esbuild';
 import { loadPublication, loadRegionMetadata, publicationDirectory } from '../src/server/publication.mjs';
 
 function fixture(t, cities = {}, defaultCity = '') {
@@ -62,4 +64,19 @@ test('R2 archives retain versioned map origins without changing root route slugs
   const publication = loadPublication(directory);
   assert.equal(publication.releaseBase, `/releases/${id}`);
   assert.deepEqual(publication.views.map(view => view.slug), ['alpha', 'beta']);
+});
+
+test('relocated prerender loader uses the injected repository root for shared builds', async t => {
+  const directory = fixture(t), bundled = join(directory, 'dist/.prerender/chunks/publication.mjs');
+  mkdirSync(join(directory, 'shared/src'), { recursive: true });
+  writeFileSync(join(directory, 'shared/src/world.json'), readFileSync(join(directory, 'world.json')));
+  const previous = process.env.SHARED_WORKER_BUILD;
+  process.env.SHARED_WORKER_BUILD = '1';
+  t.after(() => { if (previous === undefined) delete process.env.SHARED_WORKER_BUILD; else process.env.SHARED_WORKER_BUILD = previous; });
+  await build({ entryPoints: [fileURLToPath(new URL('../src/server/publication.mjs', import.meta.url))], outfile: bundled, bundle: true, platform: 'node', format: 'esm', define: { 'import.meta.env.PUBLICATION_PROJECT_ROOT': JSON.stringify(directory) } });
+  const loader = await import(pathToFileURL(bundled).href);
+  const publication = loader.loadPublication();
+  assert.equal(publication.directory, undefined);
+  assert.equal(publication.home.title, 'Published Alpha');
+  assert.deepEqual(publication.views.map(view => view.slug), ['alpha', 'beta', 'unpublished']);
 });

@@ -76,7 +76,7 @@ export default defineConfig({
 	site: process.env.SITE_DOMAIN ? `https://${process.env.SITE_DOMAIN}` : undefined,
 	vite: {
 		// the browser has no process.env: bake the tile origin into the viewer
-		define: { __TILES_ORIGIN__: JSON.stringify(origin) },
+		define: { __TILES_ORIGIN__: JSON.stringify(origin), 'import.meta.env.PUBLICATION_PROJECT_ROOT': JSON.stringify(fileURLToPath(new URL('../', import.meta.url))) },
 		// pre-bundle the viewer so the dev server never serves a stale dependency
 		optimizeDeps: { include: ['openseadragon'] },
 		plugins: [regionsOverlay()],
