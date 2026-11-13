@@ -3,7 +3,7 @@ import OpenSeadragon from "openseadragon";
 import type { Traffic } from "./traffic.ts";
 import type { Cats } from "./cats.ts";
 import type { Planes, Parrots, Airport } from "./sky.ts";
-import { projectLocation } from "./projection.ts";
+import { CAMERA, llhToPixel, useRegion } from "../../../pipeline/src/camera.ts";
 import type { City, Region } from "../../../shared/src/index.ts";
 declare const __TILES_ORIGIN__: string; // TILES_ORIGIN from .env, injected by astro.config.mjs
 
@@ -32,6 +32,7 @@ const city = JSON.parse(document.body.dataset.view!) as City | null, REGION = do
 // map data lives on R2; the dev server serves /regions from the export cache, falling back to R2
 const BASE = `${import.meta.env.DEV ? "" : __TILES_ORIGIN__}/regions/${REGION}`;
 const region = JSON.parse(document.body.dataset.camera!) as Region;
+useRegion(REGION, region);
 const json = <T>(file: string) => fetch(`${BASE}/data/${file}`).then((r) => r.json() as Promise<T>);
 // the page preloads the data files named in world.json at build time (MapPage.astro); world.json is
 // the truth (a publish after the build renames them; those preloads then go unused)
@@ -141,7 +142,7 @@ function loadAnimations() {
     fetch(`${BASE}/data/${files.roads ?? "roads.json"}`).then((r) => (r.ok ? r.json() : [])),
   ]).then(([{ Traffic }, { Cats }, { Planes, Parrots }, { decodeRoads }, data]) => {
     const roads = decodeRoads(data);
-    if (world.airport) planes = new Planes(world.enu2px, world.airport, region.origin);
+    if (world.airport) planes = new Planes(world.enu2px, world.airport);
     if (roads.length) traffic = new Traffic(roads, world.enu2px, [Math.sin(heading), Math.cos(heading)]);
     if (roads.length) cats = new Cats(roads, world.enu2px);
     if (roads.length) { // parakeets roam over the streets' extent
@@ -286,8 +287,8 @@ viewer.addOnceHandler("open", () => {
   const ll = new URLSearchParams(location.search).get("at")?.split(",").map(Number);
   /** centre on lat/lon with `widthM` metres across the screen */
   const show = (lat: number, lon: number, widthM: number) => {
-    const [x, y] = projectLocation(lat, lon, 25, region.origin, world.enu2px), vp = viewer.viewport;
-    vp.zoomTo(base().getContentSize().x / (widthM * Math.hypot(...world.enu2px[0])), undefined, true);
+    const [x, y] = llhToPixel(lat, lon, 25), vp = viewer.viewport;
+    vp.zoomTo(base().getContentSize().x / (widthM / CAMERA.mpp), undefined, true);
     vp.panTo(globalToViewport(x, y), true);
   };
   if (at) {
