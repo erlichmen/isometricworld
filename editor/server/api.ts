@@ -3,6 +3,7 @@ import { EditorError, WorldStore } from './store.ts';
 import { OsmService } from './osm.ts';
 import { PlaceSearch } from './search.ts';
 import { BUILD_ID, BuildManager } from './builds.ts';
+import { PublicationManager } from './publications.ts';
 import { streamBuilds } from './build-events.ts';
 
 const LIMIT = 1024 * 1024;
@@ -30,10 +31,12 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
 function shape(value: Record<string, unknown>, fields: string[]) {
   if (Object.keys(value).length !== fields.length || !fields.every(f => Object.hasOwn(value, f))) throw new EditorError('Unexpected request fields');
 }
-export function createApi(options: { store?: WorldStore; osm?: OsmService; search?: PlaceSearch; builds?: BuildManager } = {}) {
+export function createApi(options: { store?: WorldStore; osm?: OsmService; search?: PlaceSearch; builds?: BuildManager; publications?: PublicationManager } = {}) {
   const store = options.store ?? new WorldStore(), osm = options.osm ?? new OsmService();
   const search = options.search ?? new PlaceSearch();
   const builds = options.builds ?? new BuildManager();
+  let publications = options.publications;
+  const publicationManager = () => publications ??= new PublicationManager(builds);
   return async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const path = req.url?.split('?')[0];
     if (!path?.startsWith('/api/editor/')) { next(); return; }
@@ -50,6 +53,19 @@ export function createApi(options: { store?: WorldStore; osm?: OsmService; searc
       if (req.headers.origin && req.headers.origin !== origin) throw new EditorError('Same-origin request required', 403);
       if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(String(req.headers['sec-fetch-site']))) throw new EditorError('Same-origin request required', 403);
       if (req.method !== 'GET' && req.headers.origin !== origin) throw new EditorError('Same-origin Origin required', 403);
+      if (path === '/api/editor/publications' && req.method === 'GET') {
+        const query = new URL(req.url!, origin).searchParams;
+        if ([...query.keys()].some(key => key !== 'region') || query.getAll('region').length > 1) throw new EditorError('Unexpected publication query fields');
+        send(200, await publicationManager().snapshot(query.get('region') ?? undefined)); return;
+      }
+      if (['/api/editor/publications/prepare', '/api/editor/publications/publish', '/api/editor/publications/preview'].includes(path) && req.method === 'POST') {
+        if (req.url!.includes('?')) throw new EditorError('Unexpected publication query fields');
+        const value = await body(req), action = path.split('/').at(-1)!;
+        shape(value, action === 'preview' ? ['id'] : [action === 'prepare' ? 'region' : 'id', 'revision']);
+        if (action === 'preview') { if (typeof value.id !== 'string') throw new EditorError('Invalid publication identifier'); send(200, await publicationManager().preview(value.id)); }
+        else send(202, await publicationManager().start(action as 'prepare' | 'publish', action === 'prepare' ? value.region : value.id, value.revision));
+        return;
+      }
       if (path === '/api/editor/world' && req.method === 'GET') { send(200, await store.snapshot()); return; }
       if (path === '/api/editor/world' && req.method === 'PUT') {
         const value = await body(req); shape(value, ['world', 'revision']);

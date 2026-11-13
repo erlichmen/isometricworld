@@ -83,6 +83,14 @@ import "../style.css";
           <p class="muted">Refresh OSM downloads fresh buildings, trees, roads and ground, then rebuilds the raw preview. Saved paintings stay unchanged.</p>
           <details id="build-log-details" hidden><summary>Build log</summary><pre id="build-log" tabindex="0" aria-label="Build output">No build output yet.</pre></details>
         </section>
+        <section class="build-panel" aria-label="Region publication">
+          <span class="eyebrow">REGION PUBLICATION</span><h3>Publish this region</h3>
+          <p id="publication-status" class="muted" role="status" aria-live="polite">Checking publications…</p>
+          <p id="publication-summary" class="muted"></p>
+          <div class="build-actions"><button id="prepare-publication" class="outline full" disabled>Prepare publication</button><button id="preview-publication" class="outline full" disabled>Preview publication</button><button id="publish-publication" class="primary full" disabled>Publish</button></div>
+          <a id="publication-link" target="_blank" rel="noopener" hidden></a><button id="copy-publication-link" class="outline full" hidden>Copy link</button>
+          <details><summary>Publication log</summary><pre id="publication-log" tabindex="0" aria-label="Publication output">No publication output yet.</pre></details>
+        </section>
         <section class="feature-section" aria-label="OSM feature inspector"><span class="eyebrow">FEATURE INSPECTOR</span><h3 id="feature-title">A closer look</h3><label id="feature-picker" class="field" hidden>Inspect a feature<select id="feature-select"><option value="">Choose a feature…</option></select></label><div id="feature-details"><p class="muted">Load OSM data and click a feature to see its original tags.</p></div></section>
       </aside>
     </main>

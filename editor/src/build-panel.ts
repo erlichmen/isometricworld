@@ -6,7 +6,7 @@ import type { PaintStyle } from "../../pipeline/src/paint-style.ts";
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => get<HTMLButtonElement>(id);
 
-export function setupBuildPanel(context: () => { area: string | null; revision: string; dirty: boolean; ready: boolean }, activeChanged: (active: boolean) => void) {
+export function setupBuildPanel(context: () => { area: string | null; revision: string; dirty: boolean; ready: boolean; externalBusy?: boolean }, activeChanged: (active: boolean) => void) {
   let state: BuildSnapshot = { active: null, job: null };
   let checked = false;
   let events: EventSource | undefined;
@@ -52,8 +52,9 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
     const job = current.area && state.job?.area === current.area ? state.job : null;
     if (gridArea !== current.area) { grid = undefined; selected.clear(); overlays.clear(); overlayKey = ''; gridArea = current.area; }
     if (job?.previewGrid) setGrid(job.previewGrid);
-    const busy = starting || savingStyle || !!state.active;
-    if (busy !== active) { active = busy; activeChanged(active); }
+    const ownBusy = starting || savingStyle || !!state.active;
+    if (ownBusy !== active) { active = ownBusy; activeChanged(active); }
+    const busy = ownBusy || !!current.externalBusy;
     button("build-area").disabled = !current.area || current.dirty || !current.ready || !checked || busy;
     button('refresh-osm').disabled = button('build-area').disabled;
     button("build-area").textContent = starting ? "Starting build…" : job && !job.kind && (job.status === "failed" || job.status === "interrupted") ? job.refreshOsm ? 'Retry OSM refresh' : "Retry build" : "Build isometric preview";
@@ -209,7 +210,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
 
   async function start(action: 'build' | 'refresh' | 'paint' | 'classify' = 'build') {
     const current = context();
-    if (!current.area || current.dirty || active || starting || !checked || action === 'paint' && styleDirty) return;
+    if (!current.area || current.dirty || current.externalBusy || active || starting || !checked || action === 'paint' && styleDirty) return;
     if (action === 'paint' && mode === 'tiles' && !selected.size) { await openPreview(); return; }
     starting = true;
     generation++;
@@ -249,7 +250,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
   });
   button('save-paint-style').addEventListener('click', async () => {
     const current = context();
-    if (!current.area || current.dirty || active || !checked) return;
+    if (!current.area || current.dirty || current.externalBusy || active || !checked) return;
     savingStyle = true;
     update();
     try {

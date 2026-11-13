@@ -54,6 +54,7 @@ try {
   const eventOrigin = `http://127.0.0.1:${(eventServer.address() as AddressInfo).port}`;
   const previewImage = await sharp({ create: { width: 2048, height: 1024, channels: 3, background: "#8b9b7e" } }).webp().toBuffer();
   const copernicus = "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved";
+  await page.route("**/api/editor/publications**", route => route.fulfill({ json: { active: null, job: null } }));
   await page.route("**/api/editor/builds**", async route => {
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/selection')) {

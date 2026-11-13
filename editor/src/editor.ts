@@ -1,3 +1,4 @@
+import { setupPublicationPanel } from './publication-panel.ts';
 import L from "leaflet";
 import "@geoman-io/leaflet-geoman-free";
 import type { Area, City, Region, World } from "../../shared/src/index.ts";
@@ -40,6 +41,8 @@ let tool: "area" | "city" | undefined;
 let pendingCreation: { kind: Kind; bbox?: Bbox; center?: City["center"] };
 let manualSlug = false;
 let buildActive = false;
+let pipelineActive = false;
+let publicationActive = false;
 
 const map = L.map("map", { zoomControl: false, preferCanvas: true, minZoom: 2, maxZoom: 20 }).setView([32.0778, 34.774], 13);
 L.control.zoom({ position: "topright" }).addTo(map);
@@ -136,6 +139,7 @@ function updateState() {
   button("reload").disabled = saving;
   for (const id of ["new-region", "new-area", "new-city", "draw-area", "place-city"]) button(id).disabled = !world || buildActive;
   buildPanel.update();
+  publicationPanel.update();
 }
 
 function updateDraft() {
@@ -164,7 +168,9 @@ function changeSelection(next: Selection) {
   renderMap();
   fitSelection();
   buildPanel.update();
+  publicationPanel.update();
   void buildPanel.refresh();
+  void publicationPanel.refresh();
 }
 
 function navItem(kind: Kind, id: string, title: string, subtitle: string) {
@@ -587,6 +593,7 @@ async function load() {
   regionSelect.disabled = false;
   updateState();
   void buildPanel.refresh();
+  void publicationPanel.refresh();
 }
 button("reload").addEventListener("click", async () => {
   if (dirty() && !confirm("Discard unsaved changes and reload the configuration from disk?")) return;
@@ -611,11 +618,12 @@ button("save").addEventListener("click", async () => {
 });
 
 const buildPanel = setupBuildPanel(
-  () => ({ area: selection?.kind === "area" ? selection.id : null, revision: snapshot?.revision ?? "", dirty: dirty(), ready: !!world }),
+  () => ({ area: selection?.kind === "area" ? selection.id : null, revision: snapshot?.revision ?? "", dirty: dirty(), ready: !!world, externalBusy: publicationActive }),
   active => {
-    buildActive = active;
+    pipelineActive = active;
+    buildActive = pipelineActive || publicationActive;
     updateState();
-    form.inert = active;
+    form.inert = buildActive;
     if (!world) return;
     cancelTool();
     renderMap();
@@ -626,6 +634,11 @@ const buildPanel = setupBuildPanel(
       }).catch(() => {});
     }
   },
+);
+
+const publicationPanel = setupPublicationPanel(
+  () => ({ region: world ? regionId : null, revision: snapshot?.revision ?? '', dirty: dirty(), ready: !!world, buildBusy: pipelineActive }),
+  active => { publicationActive = active; buildActive = pipelineActive || publicationActive; updateState(); form.inert = buildActive; if (world) { cancelTool(); renderMap(); } },
 );
 
 new ResizeObserver(() => map.invalidateSize()).observe(get("map"));

@@ -141,7 +141,7 @@ export class BuildManager {
     const lock = await optionalJson<Lock>(this.lockPath);
     if (!lock) return null;
     if (!lock.id) {
-      if (!alive(lock.pid)) await this.release(lock.token);
+      if (!alive(lock.pid) && !alive(lock.childPid) && !buildGroupAlive(lock.childPid) && !buildGroupAlive(lock.groupPid)) await this.release(lock.token);
       return null;
     }
     const job = await optionalJson<BuildJob>(join(this.jobDirectory(lock.id), 'job.json'));
@@ -175,6 +175,7 @@ export class BuildManager {
     } finally { await rm(temporary, { recursive: true, force: true }); }
     return lock;
   }
+  async acquirePublicationLock() { return this.acquire(null); }
   async withSaveLock<T>(save: () => Promise<T>): Promise<T> {
     const lock = await this.acquire(null);
     try { return await save(); } finally { await this.release(lock.token); }
