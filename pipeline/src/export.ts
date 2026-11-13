@@ -24,7 +24,10 @@
 import { isOneway, roadLanes, roadWidth } from "./roadspec.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import type { World } from "../../shared/src/index.ts";
+import { useRegion } from "./camera.ts";
 import sharp from "sharp";
 import { AREAS, EDGE_FADE_PX, GROUND_H, areaPolygon, insideDistance, openArea } from "./areas.ts";
 import { CAMERA, activeRegion, axes, camera, ecefToEnu, enuToPixel, llhToEcef, llhToPixel } from "./camera.ts";
@@ -34,6 +37,9 @@ import { CITIES, REGIONS } from "./places.ts";
 import { readHeights } from "./heights.ts";
 import { selectedPaintDirectory } from "./paint-output.ts";
 
+let rawRoot = RAW, derivedRoot = DERIVED;
+let exportWorld: World | undefined;
+let staticMode = false;
 const TS = 512;                  // web tile size
 const SPLIT = CAMERA.tile / TS;  // web tiles per art tile edge
 const NATIVE_Z = 8;
@@ -97,6 +103,7 @@ const fetched = new Map<string, Buffer>();
 async function readTile(layer: string, z: number, x: number, y: number): Promise<Buffer> {
   const rel = `tiles/${layer}/${z}/${x}/${y}.${FORMAT}`, local = join(OUT, rel);
   if (existsSync(local)) return readFileSync(local);
+  if (staticMode) throw new Error(`Static export is missing local tile ${rel}`);
   if (fetched.has(rel)) return fetched.get(rel)!;
   const v = state.layers[layer]?.hashes[`${z}/${x}_${y}`];
   const r = await fetch(`${HOSTING.origin}/regions/${activeRegion()}/${rel}${v ? `?v=${v}` : ""}`);
@@ -300,7 +307,7 @@ async function onGround(heights: Heights, lat: number, lon: number) {
 }
 
 async function exportBorders(heights: Heights) {
-  const raw = readJson(join(RAW, "boundaries", `${activeRegion()}.json`));
+  const raw = readJson(join(rawRoot, "boundaries", `${activeRegion()}.json`));
   const feats = [];
   for (const el of raw.elements) {
     const ways: Array<Array<[number, number]>> = el.members
@@ -328,7 +335,7 @@ async function exportRoads(areas: string[], heights: Heights) {
   const seen = new Set<number>(); // areas overlap (the pilot lies inside tlv-core): each OSM way once
   let occluded = 0, total = 0;
   for (const a of areas) {
-    const f = join(RAW, a, "roads.json");
+    const f = join(rawRoot, a, "roads.json");
     if (!existsSync(f)) continue;
     const els = readJson(f).elements.filter((el: any) => {
       const t = el.tags ?? {};
@@ -509,7 +516,7 @@ function stitch(ways: Array<Array<[number, number]>>) {
 const PREVIEWS = { land: { aspect: 0.8, width: 768 }, port: { aspect: 2.2, width: 480 } };
 async function exportPreviews() {
   const out: Record<string, Record<string, { file: string; lqip: string }>> = {};
-  for (const [slug, city] of Object.entries(CITIES)) {
+  for (const [slug, city] of Object.entries(exportWorld?.cities ?? CITIES)) {
     if (city.region !== activeRegion()) continue;
     const [cx, cy] = llhToPixel(city.center[0], city.center[1], 25); // as the viewer's show()
     const W = city.widthM / CAMERA.mpp;
@@ -549,41 +556,54 @@ async function exportPreviews() {
 
 let OUT = ""; // data/web/regions/<region>
 
-async function main() {
+export type StaticMapInput = { root: string; world: World; region: string; areas: string[]; directory: string; sources: Record<string, string>; priorities?: Record<string, number> };
+export async function exportStaticMap(input: StaticMapInput) {
+  return main(input);
+}
+
+async function main(input?: StaticMapInput) {
+  staticMode = !!input; exportWorld = input?.world;
+  rawRoot = input ? join(input.root, "data/raw") : RAW;
+  derivedRoot = input ? join(input.root, "data/derived") : DERIVED;
+  state = { layers: {}, data: {} }; fetched.clear();
+  for (const layer of Object.keys(index)) delete index[layer];
+  if (input) useRegion(input.region, input.world.regions[input.region]);
   const names = process.argv.slice(2).filter((a) => !a.startsWith("--"));
-  const areas = names.length ? names : ["tlv-core"];
-  const regions = new Set(areas.map((a) => openArea(a).region));
+  const areas = input?.areas ?? (names.length ? names : ["tlv-core"]);
+  const regions = new Set(areas.map((a) => input ? input.world.areas[a].region : openArea(a).region));
   if (regions.size !== 1) throw new Error(`export one region at a time (got ${[...regions].join(", ")})`);
-  OUT = join(WEB_CACHE, "regions", activeRegion());
-  const from = [pendingFile(), publishedFile()].find(existsSync);
+  OUT = input?.directory ?? join(WEB_CACHE, "regions", activeRegion());
+  const from = input ? undefined : [pendingFile(), publishedFile()].find(existsSync);
   if (from) state = readJson(from);
   console.log(`  ${activeRegion()}: ${from ? `changes since ${from === pendingFile() ? "the last (unpublished) export" : "the published state"}` : "no published state: building everything"}`);
-  outlines = areas.map((a) => readJson(join(DERIVED, a, 'manifest.json')).generation?.outline ?? areaPolygon(AREAS[a].bbox));
+  outlines = areas.map((a) => readJson(join(derivedRoot, a, 'manifest.json')).generation?.outline ?? areaPolygon((input?.world.areas ?? AREAS)[a].bbox));
   const photo = new Map<Key, string>(), art = new Map<Key, string>();
   const attributions = new Set<string>();
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const a of areas) {
-    const dir = join(DERIVED, a);
+    const dir = join(derivedRoot, a);
     const m = readJson(join(dir, "manifest.json"));
     (m.attributions as string[]).flatMap((s) => s.split(";")).map((s) => s.trim()).filter(Boolean).forEach((s) => attributions.add(s));
-    for (const [source, map] of [[join(dir, "render"), photo], [selectedPaintDirectory(dir, m), art]] as const) {
+    for (const [source, map] of [[input?.sources[a] ?? join(dir, "render"), photo], [input?.sources[a] ?? selectedPaintDirectory(dir, m), art]] as const) {
       if (!existsSync(source)) continue;
       for (const f of readdirSync(source).filter((f) => f.endsWith(".png"))) {
         const [tx, ty] = parse(f.replace(".png", ""));
-        map.set(key(tx, ty), join(source, f));
+        const file = join(source, f), previous = map.get(key(tx, ty));
+        if (!input || !previous || (input.priorities?.[file] ?? 0) >= (input.priorities?.[previous] ?? 0)) map.set(key(tx, ty), file);
         x0 = Math.min(x0, tx * CAMERA.tile); y0 = Math.min(y0, ty * CAMERA.tile);
         x1 = Math.max(x1, (tx + 1) * CAMERA.tile); y1 = Math.max(y1, (ty + 1) * CAMERA.tile);
       }
     }
   }
-  const heights = new Heights(areas.map((a) => join(DERIVED, a, "height")));
+  const heights = new Heights(areas.map((a) => join(derivedRoot, a, "height")));
   await exportRoads(areas, heights); // first: the bridge decks are drawn into the painted tiles
-  if (!process.argv.includes("--data-only")) {
+  if (input || !process.argv.includes("--data-only")) {
     await exportLayer("map", new Map([...photo, ...art])); // painted wins
-    await exportLayer("photo", photo);
+    if (!input) await exportLayer("photo", photo);
     for (const layer of Object.keys(index)) writeData(`tiles-${layer}`, JSON.stringify(index[layer]));
   }
-  await exportBorders(heights);
+  if (!input || existsSync(join(rawRoot, "boundaries", `${activeRegion()}.json`))) await exportBorders(heights);
+  else writeData("borders", "[]");
   const previews = await exportPreviews();
   // OpenSeadragon wants non-negative tile indices at every level: origin aligned to a min-zoom tile
   const block = TS * 2 ** (NATIVE_Z - MIN_Z);
@@ -595,10 +615,10 @@ async function main() {
     origin: [ox, oy], size: [Math.ceil((x1 - ox) / block) * block, Math.ceil((y1 - oy) / block) * block],
     // ENU meters -> art pixels (linear; ENU origin = pixel origin)
     enu2px: [[r[0] / m, r[1] / m, r[2] / m], [-u[0] / m, -u[1] / m, -u[2] / m]],
-    camera: camera(), title: REGIONS[activeRegion()].title, credits: REGIONS[activeRegion()].credits,
-    airport: REGIONS[activeRegion()].airport ?? null, areas: areas.map((a) => ({ id: a, title: AREAS[a]?.title })),
+    camera: camera(), title: (input?.world.regions ?? REGIONS)[activeRegion()].title, credits: (input?.world.regions ?? REGIONS)[activeRegion()].credits,
+    airport: (input?.world.regions ?? REGIONS)[activeRegion()].airport ?? null, areas: areas.map((a) => ({ id: a, title: (input?.world.areas ?? AREAS)[a]?.title })),
     layers: { photo: photo.size, art: art.size }, attributions: [...attributions],
-    format: FORMAT,
+    format: FORMAT, ...(input ? { mapOnly: true } : {}),
     files: { "tiles-map": dataFile("tiles-map"), "tiles-photo": dataFile("tiles-photo"), borders: dataFile("borders"), roads: dataFile("roads") },
     previews,
   }, null, 2);
@@ -608,10 +628,12 @@ async function main() {
     state.data["world.json"] = hash(world);
   }
   console.log(`  world.json: ${photo.size} rendered, ${art.size} painted tiles`);
-  mkdirSync(WEB_CACHE, { recursive: true });
-  writeFileSync(pendingFile(), JSON.stringify(state));
+  if (!input) {
+    mkdirSync(WEB_CACHE, { recursive: true });
+    writeFileSync(pendingFile(), JSON.stringify(state));
+  }
   const files = existsSync(OUT) ? readdirSync(OUT, { recursive: true }).filter((f) => String(f).match(/\.(avif|webp|json)$/)).length : 0;
   console.log(files ? `  ${files} files ready in ${OUT}\n  preview: npm run dev · publish: npm run publish -- ${activeRegion()}` : "  nothing changed");
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) await main();

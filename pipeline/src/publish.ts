@@ -22,6 +22,10 @@ import { WEB_CACHE, WEB_STATE } from "./paths.ts";
 import { REGIONS } from "./places.ts";
 
 const args = process.argv.slice(2);
+if (!args.includes("--legacy-r2")) {
+  const { publishStatic } = await import("./publication-cli.ts");
+  await publishStatic(args);
+} else {
 const region = args.find((a) => !a.startsWith("--")) ?? "israel-center";
 if (!REGIONS[region]) throw new Error(`unknown region ${region}`);
 const dir = join(WEB_CACHE, "regions", region), pending = join(WEB_CACHE, `${region}.state.json`);
@@ -101,3 +105,5 @@ console.log(`  ${HOSTING.origin}/regions/${region}/${probe}: ${r.status}`);
 mkdirSync(WEB_STATE, { recursive: true });
 if (existsSync(pending)) renameSync(pending, join(WEB_STATE, `${region}.json`));
 if (!args.includes("--keep")) { rmSync(dir, { recursive: true, force: true }); console.log(`  cache emptied: ${dir}`); }
+
+}
