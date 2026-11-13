@@ -33,7 +33,7 @@ Preparing is reversible and does not update the public site. Publish is an expli
 - Every candidate must be complete locally. Rebuild from available source artifacts or recover required previously published files from the configured public site; fail clearly if required files cannot be recovered. Do not assume the incremental export cache contains a complete region, or delete published-state records to force an export.
 - Configure the build and dev overlay to read same-origin static region files without `TILES_ORIGIN`, an R2 bucket or R2 credentials. Keep old R2 data and state intact; no remote deletion or automatic migration.
 - Use the existing Worker and Wrangler deployment mechanism. Support a custom `SITE_DOMAIN` when configured and a `workers.dev` address otherwise. Cloudflare authentication and account selection stay server-side; surface actionable setup errors in the local editor.
-- Expose `/<city-slug>` for existing named views and `/regions/<region-id>` as a direct public region route, opening the published coverage when no named city view exists. Only generate public routes for included regions and their city views. The root opens an available published view.
+- Expose `/<city-slug>` for covered named views and `/<region-id>` as a direct public region route, opening the published coverage when no named city view exists. Only generate public routes for included regions and their covered city views. The root opens an available published view. Asset URLs remain under `/regions/<region-id>/`.
 - Build previews, metadata preloads and social links from the candidate, without production R2 requests. Keep the existing analytics Worker behavior.
 
 ## Cache and limits

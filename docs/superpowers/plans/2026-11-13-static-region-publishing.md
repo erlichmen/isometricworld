@@ -87,4 +87,8 @@ Preparation and deployment functions run while caller holds the existing BuildMa
 - Task 1 implemented in c4c4e58; fixes in 3c91f96; fixture tests, interruption test and pipeline typecheck passed; core review clean.
 - Task 2 implemented in bef5434 and 56369f2; fixes in b2a2d88; web tests/typecheck/no-R2 build passed; review clean.
 - Task 3 implemented in 50d608a; fixes in 2451654; editor/shared tests, typechecks and editor build passed; review clean.
-- Integration: existing editor browser smoke passed with mocked writes/services. Actual local israel-center publication preparation started through editor; no deployment requested or performed.
+- Integration: expanded editor browser smoke passed, including mocked prepare/reload/preview/failed-publish retry/full region URL. All writes/services mocked; real configuration unchanged.
+- Actual editor preparation succeeded for israel-center with kohav-yair: 8 detailed painted tiles, 512 draft tiles, 2,827 total static files, 13,550,780 bytes; tlv-core and rothschild excluded as unbuilt. Local preview opens, deep zoom and traffic work, credits visible, all requested assets same-origin, no raw/legacy requests or browser console errors. No deployment requested or performed.
+- Broader pipeline suite: 59 passed, 1 optional browser-render test skipped. Subsequent core/CLI fixes passed their covering tests; shared/editor/web checks passed as reported above.
+- Unsupported-AVIF browser simulation showed the update-browser message with zero map/fallback tile requests. Public viewer keyboard raw toggle made no photo requests; zoom, snapshot camera and traffic checks passed.
+- Final whole-change review clean (d7c9e3b..fb5c206). Implementation complete; local candidate ready in editor. Live Cloudflare upload and effective production headers intentionally unverified because no deployment was requested.
