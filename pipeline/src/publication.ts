@@ -1,22 +1,23 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { copyFile, cp, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, cp, lstat, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { parseEnv } from 'node:util';
 import sharp from 'sharp';
 import type { World } from '../../shared/src/index.ts';
 import { atomicJson, buildCamera, BuildManager, checkManifest, readBuildWorld, type BuildInput, type BuildJob } from '../../editor/server/builds.ts';
 import { mixedPreview } from '../../editor/server/mixed-preview.ts';
 import { selectedPaintDirectory } from './paint-output.ts';
 import { exportStaticMap } from './export.ts';
+import { isPublicRouteSlug, publicReleaseKey, type RegionPointer } from '../../shared/src/release-protocol.ts';
+import { createR2Transport, publicSiteOrigin, publishRegionRelease, type R2Transport } from './publication-r2.ts';
 
 export type Publication = {
   id: string; region: string; directory: string; revision: string;
   areas: string[]; excluded: string[]; coverage: { painted: number; draft: number; raw: number };
   files: number; bytes: number; path: string; url?: string;
 };
-type Archived = Publication & { base: string | null; integrity: Record<string, string>; sourceRevision: string };
-function publicInfo({ base: _base, integrity: _integrity, sourceRevision: _sourceRevision, ...publication }: Archived): Publication { return publication; }
+type Archived = Publication & { format?: 'r2-region-v1'; base?: string | null; integrity: Record<string, string>; sourceRevision: string };
+function publicInfo({ format: _format, base: _base, integrity: _integrity, sourceRevision: _sourceRevision, ...publication }: Archived): Publication { return publication; }
 type Runner = (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; log: (message: string) => void }) => Promise<string>;
 const digest = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -27,29 +28,43 @@ function directory(root: string, id: string) {
   return join(archive(root), 'releases', id);
 }
 async function json<T>(file: string): Promise<T> { return JSON.parse(await readFile(file, 'utf8')); }
-async function current(root: string): Promise<string | null> {
-  try { const value = await json<{ id: string }>(join(archive(root), 'current.json')); directory(root, value.id); return value.id; }
+async function current(root: string, region?: string): Promise<string | null> {
+  try { const value = await json<{ id: string }>(join(archive(root), ...(region ? ['regions', region] : []), 'current.json')); directory(root, value.id); return value.id; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
 }
 async function inventory(base: string) {
+  if ((await lstat(base)).isSymbolicLink()) throw new Error('Publication contains a symbolic link: ' + base);
   const integrity: Record<string, string> = {}; let bytes = 0, files = 0;
   async function walk(relative: string) {
-    for (const entry of await readdir(join(base, relative), { withFileTypes: true })) {
+    for (const entry of (await readdir(join(base, relative), { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
       const name = join(relative, entry.name), file = join(base, name), info = await lstat(file);
       if (info.isSymbolicLink()) throw new Error(`Publication contains a symbolic link: ${name}`);
       if (info.isDirectory()) await walk(name);
       else if (info.isFile()) {
-        if (info.size > 25 * 1024 * 1024) throw new Error(`Asset exceeds 25 MiB: ${name}`);
         integrity[name] = digest(await readFile(file)); bytes += info.size;
-        if (++files > 20000) throw new Error('Publication exceeds 20,000 assets');
+        files++;
       } else throw new Error(`Invalid publication asset: ${name}`);
     }
   }
   await walk(''); return { integrity, files, bytes };
 }
+async function releaseInventory(base: string, id: string) {
+  const result = { integrity: {} as Record<string, string>, files: 0, bytes: 0 };
+  for (const folder of ['site', 'regions']) {
+    const assets = await inventory(join(base, folder));
+    for (const [name, hash] of Object.entries(assets.integrity)) {
+      if (folder === 'site' && ['_headers', '_redirects'].includes(name)) continue;
+      const relative = `${folder}/${name}`;
+      if (!publicReleaseKey(`/releases/${id}/${relative}`)) throw new Error(`Unsupported public release asset: ${relative}`);
+      result.integrity[relative] = hash;
+      result.files++; result.bytes += (await stat(join(base, relative))).size;
+    }
+  }
+  return result;
+}
 async function validateAssets(publication: Archived) {
-  const assets = await inventory(join(publication.directory, 'site'));
-  const integrity = { ...assets.integrity, '../world.json': digest(await readFile(join(publication.directory, 'world.json'))) };
+  const assets = await releaseInventory(publication.directory, publication.id);
+  const integrity = { ...assets.integrity, 'world.json': digest(await readFile(join(publication.directory, 'world.json'))) };
   if (JSON.stringify(integrity) !== JSON.stringify(publication.integrity) || assets.files !== publication.files || assets.bytes !== publication.bytes) throw new Error('Prepared publication assets changed; prepare again');
 }
 // shortcut: source freshness uses size/mtime; hash sources if external tools preserve both while editing.
@@ -83,35 +98,25 @@ const run: Runner = (command, args, options) => new Promise((resolve, reject) =>
 });
 
 /** Inject subprocesses only in tests; production uses the fixed build and Wrangler commands below. */
-export function createPublicationService(dependencies: { run?: Runner } = {}) {
+export function createPublicationService(dependencies: { run?: Runner; transport?: R2Transport; origin?: string } = {}) {
   const execute = dependencies.run ?? run;
   async function readPublication(root: string, id: string): Promise<Publication> {
     const base = directory(root, id), publication = await json<Archived>(join(base, 'publication.json'));
     if (publication.id !== id || publication.directory !== base || !slug.test(publication.region) || publication.path !== `/${publication.region}`) throw new Error('Invalid publication metadata');
-    const deployed = await current(root);
+    const deployed = await current(root, publication.format ? publication.region : undefined);
     if (deployed === id) {
-      const state = await json<{ url?: string }>(join(archive(root), 'current.json')); return { ...publicInfo(publication), ...(state.url ? { url: state.url } : {}) };
+      const state = await json<{ url?: string }>(join(archive(root), ...(publication.format ? ['regions', publication.region] : []), 'current.json')); return { ...publicInfo(publication), ...(state.url ? { url: state.url } : {}) };
     }
     return publicInfo(publication);
   }
   async function preparePublication(root: string, region: string, log: (message: string) => void = () => {}): Promise<Publication> {
     root = resolve(root);
-    if (typeof region !== 'string' || !slug.test(region) || region.length > 100) throw new Error('Invalid region identifier');
+    if (typeof region !== 'string' || !isPublicRouteSlug(region) || region.length > 100) throw new Error('Invalid region identifier');
     const saved = await readBuildWorld(root);
     if (!Object.hasOwn(saved.world.regions, region)) throw new Error('Unknown saved region');
-    const id = randomUUID(), base = directory(root, id), prior = await current(root);
+    const id = randomUUID(), base = directory(root, id);
     await mkdir(base, { recursive: true });
-    let world: World = { regions: {}, cities: {}, areas: {}, defaultCity: '' };
-    if (prior) {
-      const previous = directory(root, prior);
-      await readPublication(root, prior);
-      await validateAssets(await json<Archived>(join(previous, 'publication.json')));
-      world = await json<World>(join(previous, 'world.json'));
-      await cp(join(previous, 'site/regions'), join(base, 'regions'), { recursive: true });
-    }
-    for (const table of ['cities', 'areas'] as const) {
-      for (const [name, value] of Object.entries(world[table])) if (value.region === region) delete world[table][name];
-    }
+    const world: World = { regions: {}, cities: {}, areas: {}, defaultCity: '' };
     world.regions[region] = saved.world.regions[region];
     const manager = new BuildManager(root), sources: Record<string, string> = {}, priorities: Record<string, number> = {}, chosen = new Map<string, number>(), areas: string[] = [], excluded: string[] = [];
     const coverage = { painted: 0, draft: 0, raw: 0 };
@@ -169,39 +174,37 @@ export function createPublicationService(dependencies: { run?: Runner } = {}) {
     for (const [name, city] of Object.entries(world.cities)) if (world.regions[name] && name !== city.region) throw new Error(`City route ${name} collides with a published region`);
     world.defaultCity = Object.hasOwn(world.cities, saved.world.defaultCity) ? saved.world.defaultCity : Object.keys(world.cities)[0] ?? '';
     await writeFile(join(base, 'world.json'), JSON.stringify(world, null, 2));
-    // Replacing just one region cannot leave old unreferenced assets behind.
-    await rm(join(base, 'regions', region), { recursive: true, force: true });
     log(`Exporting map pyramid for ${region}`);
     await exportStaticMap({ root, world, region, areas, directory: join(base, 'regions', region), sources, priorities });
     log('Building public viewer');
-    await execute('npm', ['run', 'build'], { cwd: root, env: { ...process.env, STATIC_PUBLICATION_DIR: base }, log });
+    await execute('npm', ['run', 'build'], { cwd: root, env: { ...process.env, SHARED_WORKER_BUILD: '', STATIC_PUBLICATION_DIR: base, PUBLICATION_RELEASE_ID: id }, log });
     await cp(join(root, 'web/dist'), join(base, 'site'), { recursive: true });
-    await cp(join(base, 'regions'), join(base, 'site/regions'), { recursive: true });
-    const assets = await inventory(join(base, 'site'));
+    const assets = await releaseInventory(base, id);
     if (initialSources !== await sourceRevision(root, sourceAreas, region)) throw new Error('Render or painting sources changed during preparation; retry');
-    const publication: Archived = { id, region, directory: base, revision: saved.revision, areas, excluded, coverage, files: assets.files, bytes: assets.bytes, path: `/${region}`, base: prior, sourceRevision: initialSources, integrity: { ...assets.integrity, '../world.json': digest(await readFile(join(base, 'world.json'))) } };
+    const publication: Archived = { id, region, directory: base, revision: saved.revision, areas, excluded, coverage, files: assets.files, bytes: assets.bytes, path: `/${region}`, format: 'r2-region-v1', sourceRevision: initialSources, integrity: { ...assets.integrity, 'world.json': digest(await readFile(join(base, 'world.json'))) } };
     await atomicJson(join(base, 'publication.json'), publication);
-    log(`Prepared ${id}: ${assets.files}/20000 files, ${(assets.bytes / 1e6).toFixed(1)} MB`);
+    log(`Prepared ${id}: ${assets.files} files, ${(assets.bytes / 1e6).toFixed(1)} MB`);
     return publicInfo(publication);
   }
   async function deployPublication(root: string, id: string, log: (message: string) => void = () => {}): Promise<Publication> {
     root = resolve(root);
     await readPublication(root, id);
     const publication = await json<Archived>(join(directory(root, id), 'publication.json'));
+    if (publication.format !== 'r2-region-v1') throw new Error('Legacy static publication cannot be published to R2; prepare again');
     const saved = await readBuildWorld(root);
     if (saved.revision !== publication.revision) throw new Error('Configuration changed after preparation; prepare again');
     if (await sourceRevision(root, Object.keys(saved.world.areas).filter(name => saved.world.areas[name].region === publication.region), publication.region) !== publication.sourceRevision) throw new Error('Render or painting sources changed after preparation; prepare again');
-    if (await current(root) !== publication.base) throw new Error('Published release changed after preparation; prepare again');
     await validateAssets(publication);
-    let env: Record<string, string | undefined> = {};
-    try { env = parseEnv(await readFile(join(root, '.env'), 'utf8')); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    const domain = process.env.SITE_DOMAIN ?? env.SITE_DOMAIN;
-    const args = ['wrangler', 'deploy', '--assets', join(publication.directory, 'site'), ...(domain ? ['--domain', domain] : [])];
-    const output = await execute('npx', args, { cwd: root, env: { ...env, ...process.env }, log });
-    const origin = domain ? `https://${domain}` : output.match(/https:\/\/[a-zA-Z0-9.-]+\.workers\.dev\b/)?.[0];
-    if (!origin) throw new Error('Wrangler succeeded but no public URL was reported; archive retained');
-    const url = `${origin.replace(/\/$/, '')}${publication.path}`;
-    await atomicJson(join(archive(root), 'current.json'), { id, url });
+    const world = await json<World>(join(publication.directory, 'world.json'));
+    const routes = [...new Set([publication.region, ...Object.keys(world.cities)])];
+    const pointer: RegionPointer = { version: 1, region: publication.region, id, routes, home: routes.includes(world.defaultCity) ? world.defaultCity : publication.region };
+    await mkdir(join(archive(root), 'regions', publication.region), { recursive: true });
+    const connection = dependencies.transport ? { transport: dependencies.transport, origin: dependencies.origin } : await createR2Transport(root, execute, log);
+    if (!connection.origin) throw new Error('A public site origin is required before uploading');
+    const origin = publicSiteOrigin(connection.origin);
+    await publishRegionRelease(connection.transport, pointer, publication.directory, Object.keys(publication.integrity).filter(key => key !== 'world.json'), log);
+    const url = `${origin}${publication.path}`;
+    await atomicJson(join(archive(root), 'regions', publication.region, 'current.json'), { id, url });
     return { ...publicInfo(publication), url };
   }
   return { preparePublication, deployPublication, readPublication };

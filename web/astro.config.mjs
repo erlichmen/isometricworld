@@ -15,7 +15,7 @@ if (existsSync(ENV)) process.loadEnvFile(ENV);
  * The built site loads R2 directly.
  */
 const publication = loadPublication();
-const origin = publication.directory ? '' : (process.env.TILES_ORIGIN ?? '').replace(/\/+$/, '');
+const origin = publication.directory ? publication.releaseBase : (process.env.TILES_ORIGIN ?? '').replace(/\/+$/, '');
 const CACHE = fileURLToPath(new URL('../data/web/', import.meta.url));
 const TYPES = { avif: 'image/avif', webp: 'image/webp', json: 'application/json' };
 
@@ -23,7 +23,7 @@ const TYPES = { avif: 'image/avif', webp: 'image/webp', json: 'application/json'
 const regionsOverlay = () => ({
 	name: 'regions-overlay',
 	configureServer(server) {
-		server.middlewares.use('/regions/', (req, res) => {
+		server.middlewares.use(`${publication.releaseBase}/regions/`, (req, res) => {
 			const path = decodeURIComponent((req.url ?? '/').split('?')[0]);
 			const file = (publication.directory ? publication.directory + '/' : CACHE) + 'regions' + path;
 			if (!path.includes('..') && existsSync(file) && statSync(file).isFile()) {
@@ -72,6 +72,7 @@ const cityRedirects = () => ({
 // https://astro.build/config
 export default defineConfig({
 	integrations: [cityRedirects()],
+	build: publication.releaseBase ? { assetsPrefix: `${publication.releaseBase}/site` } : {},
 	site: process.env.SITE_DOMAIN ? `https://${process.env.SITE_DOMAIN}` : undefined,
 	vite: {
 		// the browser has no process.env: bake the tile origin into the viewer

@@ -1,10 +1,16 @@
 import { createServer, type Server } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { extname, join, sep } from 'node:path';
+import { dirname, extname, join, sep } from 'node:path';
 
 const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.avif': 'image/avif', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
 export async function startPublicationPreview(site: string): Promise<{ server: Server; origin: string }> {
   const root = await realpath(site);
+  const candidate = dirname(root);
+  let release: string | undefined;
+  try {
+    const metadata = JSON.parse(await readFile(join(candidate, 'publication.json'), 'utf8'));
+    if (metadata.format === 'r2-region-v1' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(metadata.id)) release = `/releases/${metadata.id}/`;
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const server = createServer(async (req, res) => {
     try {
       const port = (server.address() as { port: number }).port;
@@ -13,10 +19,19 @@ export async function startPublicationPreview(site: string): Promise<{ server: S
       const pathname = decodeURIComponent((req.url ?? '/').split('?')[0]);
       if (pathname.includes('\0') || pathname.includes('\\') || pathname.split('/').includes('..')) throw new Error('Invalid path');
       if (pathname === '/p/s.js') { res.writeHead(200, { 'Content-Type': 'text/javascript', 'Cache-Control': 'no-store' }); res.end('/* Local preview: analytics disabled. */'); return; }
-      let path = await realpath(join(root, pathname));
-      if (path !== root && !path.startsWith(root + sep)) throw new Error('Outside preview');
+      let base = root, relative = pathname;
+      if (release && pathname.startsWith(release)) {
+        const asset = pathname.slice(release.length);
+        if (asset.startsWith('site/')) relative = asset.slice(5);
+        else if (asset.startsWith('regions/')) { base = await realpath(join(candidate, 'regions')); relative = asset.slice(8); }
+        else throw new Error('Invalid release asset');
+      } else if (release && pathname.startsWith('/releases/')) throw new Error('Unknown release');
+      let path: string;
+      try { path = await realpath(join(base, relative)); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; path = await realpath(join(base, relative + '.html')); }
+      if (path !== base && !path.startsWith(base + sep)) throw new Error('Outside preview');
       if ((await stat(path)).isDirectory()) path = await realpath(join(path, 'index.html'));
-      if (!path.startsWith(root + sep)) throw new Error('Outside preview');
+      if (!path.startsWith(base + sep)) throw new Error('Outside preview');
       const bytes = await readFile(path);
       res.writeHead(200, { 'Content-Type': types[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       res.end(req.method === 'HEAD' ? undefined : bytes);

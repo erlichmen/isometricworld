@@ -6,7 +6,8 @@ interface Props { view: { slug: string; region: string; title: string; city?: Ci
 const { view, home = false } = Astro.props;
 const publication = loadPublication();
 const city = view.slug, c = view, region = publication.world.regions[c.region];
-const tilesOrigin = publication.directory || import.meta.env.DEV ? "" : (process.env.TILES_ORIGIN ?? "").replace(/\/+$/, "");
+const tilesOrigin = publication.directory ? publication.releaseBase : import.meta.env.DEV ? "" : (process.env.TILES_ORIGIN ?? "").replace(/\/+$/, "");
+const siteBase = publication.releaseBase ? `${publication.releaseBase}/site` : "";
 const regionBase = `${tilesOrigin}/regions/${c.region}`, data = `${regionBase}/data`;
 const world = await loadRegionMetadata(publication, c.region);
 const preload: string[] = world.files ? [world.files["tiles-map"], world.files.borders].filter(Boolean) : ["tiles.json", "borders.json"];
@@ -15,17 +16,17 @@ const title = home ? "Isometric World" : `${c.title} · Isometric World`;
 const description = home ? "An isometric city map from open data." : `${c.title}: an isometric city map from open data.`;
 // crawlers need absolute URLs: site comes from SITE_DOMAIN (astro.config.mjs)
 const site = Astro.site;
-const pageUrl = site ? new URL(Astro.url.pathname.replace(/(.)\/$/, "$1"), site).href : undefined;
+const pageUrl = site ? new URL((home ? "/" : `/${view.slug}`), site).href : undefined;
 const ogImage = site && pv ? new URL(`${regionBase}/${pv.land.file}`, site).href : undefined;
 ---
 
 <html lang="en">
 	<head>
 		<meta charset="utf-8" />
-		<link rel="icon" href="/favicon.ico" sizes="48x48" />
-		<link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-		<link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-		<link rel="manifest" href="/site.webmanifest" />
+		<link rel="icon" href={`${siteBase}/favicon.ico`} sizes="48x48" />
+		<link rel="icon" type="image/svg+xml" href={`${siteBase}/favicon.svg`} />
+		<link rel="apple-touch-icon" href={`${siteBase}/apple-touch-icon.png`} />
+		<link rel="manifest" href={`${siteBase}/site.webmanifest`} />
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<meta name="theme-color" content="#0e0f12" />
 		<meta name="color-scheme" content="dark" />
@@ -50,7 +51,7 @@ const ogImage = site && pv ? new URL(`${regionBase}/${pv.land.file}`, site).href
 		{/* Pirsch Analytics (cookie-free), proxied first-party by worker/index.ts; the access key is a Worker secret */}
 		{!import.meta.env.DEV && <script is:inline defer src="/p/s.js" id="pianjs" data-hit-endpoint="/p/v" data-event-endpoint="/p/e" data-session-endpoint="/p/k"></script>}
 	</head>
-	<body data-city={city} data-region={c.region} data-view={JSON.stringify(view.city ?? null)} data-camera={JSON.stringify(region)} data-credits={JSON.stringify(region.credits)}>
+	<body data-map-origin={tilesOrigin} data-city={city} data-region={c.region} data-view={JSON.stringify(view.city ?? null)} data-camera={JSON.stringify(region)} data-credits={JSON.stringify(region.credits)}>
 		<div id="map"></div>
 		{pv && (
 			/* the opening view as one image (and a blurred inline version until it loads); map.ts fades it out

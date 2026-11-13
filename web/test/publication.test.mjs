@@ -47,3 +47,19 @@ test('directory selection rejects relative candidates and unsafe archive ids', t
   assert.throws(() => publicationDirectory({}, directory), /Invalid/);
   assert.equal(publicationDirectory({ TILES_ORIGIN: 'https://example.invalid' }, directory), undefined);
 });
+
+test('shared Worker build ignores explicit and current local publications', async t => {
+  const directory = fixture(t);
+  assert.equal(publicationDirectory({ SHARED_WORKER_BUILD: '1', STATIC_PUBLICATION_DIR: directory }, directory), undefined);
+  const prior = process.env.SHARED_WORKER_BUILD;
+  process.env.SHARED_WORKER_BUILD = '1';
+  t.after(() => { if (prior === undefined) delete process.env.SHARED_WORKER_BUILD; else process.env.SHARED_WORKER_BUILD = prior; });
+  assert.deepEqual(await loadRegionMetadata(loadPublication(directory), 'alpha'), {});
+});
+test('R2 archives retain versioned map origins without changing root route slugs', t => {
+  const directory = fixture(t), id = '00000000-0000-4000-8000-000000000001';
+  writeFileSync(join(directory, 'publication.json'), JSON.stringify({ format: 'r2-region-v1', id }));
+  const publication = loadPublication(directory);
+  assert.equal(publication.releaseBase, `/releases/${id}`);
+  assert.deepEqual(publication.views.map(view => view.slug), ['alpha', 'beta']);
+});

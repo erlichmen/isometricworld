@@ -7,6 +7,7 @@ const read = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
 /** Select a prepared candidate, or the last deployed archive for unconfigured local development. */
 export function publicationDirectory(env = process.env, base = root) {
+  if (env.SHARED_WORKER_BUILD === '1') return undefined;
   if (env.STATIC_PUBLICATION_DIR) {
     if (!isAbsolute(env.STATIC_PUBLICATION_DIR)) throw new Error('STATIC_PUBLICATION_DIR must be absolute');
     return env.STATIC_PUBLICATION_DIR;
@@ -34,10 +35,15 @@ export function loadPublication(directory = publicationDirectory(), base = root)
     if (duplicate) views.splice(views.indexOf(duplicate), 1);
     views.push({ slug, region: city.region, title: city.title, city });
   }
-  return { directory, world, views, home: views.find(v => v.slug === world.defaultCity) ?? views[0] };
+  const metadata = directory && existsSync(join(directory, 'publication.json')) ? read(join(directory, 'publication.json')) : undefined;
+  const id = process.env.PUBLICATION_RELEASE_ID ?? (metadata?.format === 'r2-region-v1' ? metadata.id : undefined);
+  if (id && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) throw new Error('Invalid publication release id');
+  const releaseBase = directory && id ? `/releases/${id}` : '';
+  return { directory, releaseBase, world, views, home: views.find(v => v.slug === world.defaultCity) ?? views[0] };
 }
 
 export async function loadRegionMetadata(publication, region) {
+  if (process.env.SHARED_WORKER_BUILD === '1') return {};
   const local = join(publication.directory ?? join(root, 'data/web'), 'regions', region, 'data/world.json');
   if (existsSync(local)) return read(local);
   if (publication.directory || !process.env.TILES_ORIGIN) return {};

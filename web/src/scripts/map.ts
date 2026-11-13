@@ -30,7 +30,7 @@ interface Border { id: number; name: string; name_en?: string; rings: Array<Arra
 // the page says which city it is; the city's region is one flat map under /regions/<region>/
 const city = JSON.parse(document.body.dataset.view!) as City | null, REGION = document.body.dataset.region!;
 // map data lives on R2; the dev server serves /regions from the export cache, falling back to R2
-const BASE = `${import.meta.env.DEV ? "" : __TILES_ORIGIN__}/regions/${REGION}`;
+const BASE = `${document.body.dataset.mapOrigin ?? (import.meta.env.DEV ? "" : __TILES_ORIGIN__)}/regions/${REGION}`;
 const region = JSON.parse(document.body.dataset.camera!) as Region;
 useRegion(REGION, region);
 const json = <T>(file: string) => fetch(`${BASE}/data/${file}`).then((r) => r.json() as Promise<T>);

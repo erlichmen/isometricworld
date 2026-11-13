@@ -35,12 +35,12 @@ export async function publishStatic(args: string[], root = ROOT) {
   const manager = new PublicationManager(new BuildManager(root));
   const saved = await readBuildWorld(root);
   const publication = deploying ? await readPublication(root, value) : await runPublicationCliJob(manager, 'prepare', value, saved.revision);
-  console.log(`Prepared ${publication.id}: ${publication.path}, ${publication.files}/20000 files`);
-  console.log(`Preview: npx wrangler dev --assets ${publication.directory}/site`);
+  console.log(`Prepared ${publication.id}: ${publication.path}, ${publication.files} files`);
+  console.log('Preview: open the editor (npm run editor), select this region, then Preview publication.');
   if (args.includes('--prepare-only')) return;
   if (!args.includes('--yes')) {
     const terminal = createInterface({ input: process.stdin, output: process.stdout });
-    try { if (!/^y(es)?$/i.test((await terminal.question('Deploy this publication? [y/N] ')).trim())) return; }
+    try { if (!/^y(es)?$/i.test((await terminal.question('Publish this region to R2? [y/N] ')).trim())) return; }
     finally { terminal.close(); }
   }
   const deployed = await runPublicationCliJob(manager, 'publish', publication.id, saved.revision);

@@ -122,3 +122,17 @@ test('status recovery rereads a terminal publication after a stale running read'
   assert.deepEqual(await read(id), completed);
   assert.equal(reads, 2);
 });
+
+test('R2 preview maps versioned viewer/map URLs and root pages without exposing candidate metadata', async t => {
+  const root = await fixture(t), candidate = join(root, 'release'), site = join(candidate, 'site');
+  await mkdir(join(site, '_astro'), { recursive: true }); await mkdir(join(candidate, 'regions/sample/data'), { recursive: true });
+  await writeFile(join(candidate, 'publication.json'), JSON.stringify({ format: 'r2-region-v1', id }));
+  await writeFile(join(site, 'sample.html'), '<script src="/releases/' + id + '/site/_astro/app.js"></script>');
+  await writeFile(join(site, '_astro/app.js'), 'viewer'); await writeFile(join(candidate, 'regions/sample/data/world.json'), '{}');
+  const { server, origin } = await startPublicationPreview(site); t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+  assert.equal((await fetch(origin + '/sample')).status, 200);
+  assert.equal(await (await fetch(origin + `/releases/${id}/site/_astro/app.js`)).text(), 'viewer');
+  assert.equal(await (await fetch(origin + `/releases/${id}/regions/sample/data/world.json`)).text(), '{}');
+  for (const path of [`/releases/${id}/publication.json`, `/releases/${id}/sources/secret`, '/releases/00000000-0000-4000-8000-000000000000/site/_astro/app.js']) assert.equal((await fetch(origin + path)).status, 404);
+  assert.equal((await fetch(origin + `/releases/${id}/site/_astro/app.js`, { method: 'HEAD' })).status, 200);
+});
