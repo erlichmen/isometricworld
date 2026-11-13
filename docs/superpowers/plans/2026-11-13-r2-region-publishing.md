@@ -1,0 +1,50 @@
+# Independent R2 Region Publishing Implementation Plan
+
+> **For agentic workers:** Use subagent-driven-development task by task; root integrates editor/docs and reviews each delivery.
+
+**Goal:** Publish one region's mixed map and viewer to R2 without redeploying other regions or the shared Worker.
+
+**Architecture:** Self-contained UUID releases; independent per-region activation pointer; optional stable city aliases; a shared R2-bound Worker resolves public routes and serves immutable release assets.
+
+**Tech Stack:** Existing TypeScript, Astro, sharp, Wrangler, Cloudflare R2 REST uploads and R2 Worker binding; no new dependencies.
+
+## Global Constraints
+
+- No Cloudflare writes, deployment, AI generation, source-art replacement, protected-data deletion or server stop while implementing/testing.
+- Preserve credits, analytics, camera/tile coordinates, mixed snapshot selection, integrity/source checks, process locks and strict loopback API validation.
+- Only selected-region content is prepared/uploaded. Activation is last; no remote deletes. Prior static archives remain intact; use explicit new format and per-region success records.
+- Protocol and layout are in the approved design spec. Every Worker and publisher implementation must share these exact paths/shapes.
+- Existing local lock serializes publishers on this machine; cross-machine concurrency is unsupported and must be documented.
+
+### Task 1: Worker routing and release protocol
+
+**Ownership:** `worker/index.ts`, new `worker/regions.ts`, shared pure protocol module if needed, Worker tests, `wrangler.jsonc`, deployment CLI/package entry only. Do not edit publication/preview/editor/astro files.
+
+- [ ] Read design spec. Define and validate exact `version:1` pointer/alias shapes and safe UUID release keys in a small shared module if that avoids duplication. Export protocol types/helpers for publisher use; coordinate signatures with root.
+- [ ] Add mocked R2 regression tests for `/alpha`, new `/beta`, city aliases, removed aliases, invalid pointers, unsafe keys, missing pages, `/`, GET/HEAD/ETag, immutable assets, unknown routes, and preserved `/p/*` analytics handling.
+- [ ] Route via `regions/<slug>/current.json`, else `routes/<slug>.json` then owning pointer. Check current routes and ownership. Pages come from that release's `site/<slug>/index.html` or `<slug>.html`. Public assets only under validated `/releases/<uuid>/{site,regions}/...`; no source/candidate metadata. Use private R2 binding `TILES` to bucket `isometricworldtiles`. Use response metadata and appropriate caching; pointers cannot be immutable-cached.
+- [ ] Bind R2 and run Worker for dynamic requests. Restore separate `npm run deploy` to build/deploy shared viewer Worker (not publication upload). Preserve existing CLI confirmation expectations. Do not run deploy.
+- [ ] Run Worker tests and appropriate typecheck, commit owned files, report exact interface/tests and limitations to `/private/tmp/r2-worker-report.md`.
+
+### Task 2: Region release preparation/upload/preview
+
+**Ownership:** `pipeline/src/publication.ts`, new R2 uploader module, `pipeline/src/publication-cli.ts`, `pipeline/src/publish.ts`, `web/astro.config.mjs`, `web/src/server/publication.mjs`, `web/src/components/MapPage.astro`, `web/src/scripts/map.ts` only if needed, `editor/server/publication-preview.ts`, relevant pipeline/web/editor publication tests. Do not edit Worker or editor UI/docs. No film render may be active during web edits.
+
+- [ ] Reuse existing mixed snapshot code, export and build; remove previous-region copying/global base dependency and static asset limits. Produce only selected region. New `format:'r2-region-v1'` metadata rejects old static candidate publishing. Inventory remains symlink-safe and verifies integrity/source freshness.
+- [ ] Build with `STATIC_PUBLICATION_DIR=<candidate>` plus explicit release UUID build env. Astro asset base `/releases/<uuid>/site/`; map origin `/releases/<uuid>`. Canonical links remain public root slugs. Preview maps versioned URLs to candidate files and root region/city routes to built HTML; analytics disabled locally. Preserve legacy archive preview support.
+- [ ] Extract/reuse legacy paced REST uploader, refreshing Wrangler OAuth if needed, environment from root `.env` (never print credentials), MIME/cache metadata and stored-size verification. Injectable fake transport/runner tests must never use network. Upload `site/` and `regions/` only below immutable `releases/<id>/`. Check route ownership before writes, preserve home, aliases before activation, region pointer last. Verify remote uploads before activating. Use per-region local successful record. Document/reject conflicting non-region route ownership. Preserve old release on failure and retry same candidate safely.
+- [ ] CLI remains Prepare/Preview/confirm Publish and prepare-only; remove misleading static limits. Keep editor core `preparePublication/deployPublication/readPublication` interface unless root is notified.
+- [ ] Tests exercise two independent regions, failed upload/activation, aliases/collisions/removals, legacy candidate rejection, >20k assets allowed, no source/art changes and source/integrity checks. Run focused publication/preview tests and pipeline/web/editor typechecks. Commit owned files; report to `/private/tmp/r2-publication-report.md`.
+
+### Task 3: Editor integration, docs and real local review
+
+**Ownership:** root handles `editor/src/publication-panel.ts`, relevant UI smoke fixtures, README/editor README/.env.example/AGENTS hosting guidance, this progress record.
+
+- [ ] Replace 20k/25MiB static summary with R2 region target and totals; preserve disabled/error/lock states and Prepare/Preview/Publish behavior. Cover changed browser summary with existing smoke test.
+- [ ] Document private R2 binding, authentication, first Worker rollout versus independent region upload, per-region state, local-only preparation, retained archives, no cross-machine concurrent publishing and no automatic cleanup.
+- [ ] Prepare actual saved region locally with the new path (no upload); open versioned candidate preview, verify page/assets/tiles, credits and traffic, no console errors. Do not stop existing server.
+- [ ] Review task changes and whole integration, fix important findings, run necessary targeted tests/typechecks, record concrete results and local preview artifact. Commit root files and report no production changes.
+
+## Progress
+
+- User approved R2 and fully independent new-region URLs. Design/spec self-reviewed; tasks pending.
