@@ -44,8 +44,8 @@ This is an npm-workspaces monorepo: `web/` is the public viewer, `pipeline/` bui
 
 Run `npm run editor` and open http://127.0.0.1:4322 to inspect OSM features, create regions, draw areas,
 configure city views and build raw isometric previews. Select a saved area and use **Build isometric preview**;
-stage progress, logs and a zoomable result appear in the editor. Changes stay in a draft until saved; existing map cameras are protected.
-See [editor/README.md](editor/README.md) for editing, checks and limitations. The editor does not publish or deploy.
+stage progress, logs and a zoomable result appear in the editor. Painting automatically classifies the area's local architecture and vegetation; review its instructions and choose a quick whole-area draft, one detailed style-test patch, selected tile previews or the final tiled painting (Codex CLI and ChatGPT login required). Counts, logs and previews update live. Changes stay in a draft until saved; existing map cameras are protected.
+Ready painted tiles appear over a compatible whole-area draft, with raw imagery filling any gaps; select individual tiles in the preview to paint them in detail. See [editor/README.md](editor/README.md) for editing, checks and limitations. The editor does not publish or deploy.
 
 `shared/src/world.json` is the one table of places, shared by the pipeline, editor and site.
 `pipeline/src/places.ts` and `pipeline/src/areas.ts` retain their existing exports for callers.
@@ -110,6 +110,17 @@ R2 isometricworldtiles/regions/<region>/    production (dev and deployed builds 
 
 ## Pipeline
 
+If public Overpass downloads keep failing, get a key from [overpass.ch](https://overpass.ch/) and set
+`OVERPASS_CH_API_KEY` in the root `.env`. Pipeline `fetch` tries it first for each uncached query, then
+falls back to the existing public servers on errors, including invalid keys or exhausted quota. With no
+key, the public-server order is unchanged. Requests to overpass.ch are serialized and spaced at least
+two seconds apart (at most 30 per minute), including failed attempts and retries, across all downloads
+in a pipeline process. Separate CLI processes or other apps using the same account do not share this
+limiter. Queries remain cached across providers, so retrying resumes
+completed work. The key stays server-side in an `X-API-Key` header. The free plan currently provides
+10,000 queries per month **for non-commercial use**; commercial use requires an appropriate paid plan.
+See the [provider documentation](https://overpass.ch/docs) for current limits.
+
 ```sh
 npm install
 
@@ -117,6 +128,7 @@ npm run fetch -- tlv-core              # municipal + OSM buildings, canopy, OSM 
 npm run ground -- tlv-core             # terrain grid + OSM ground features (ENU)
 npm run scene -- tlv-core              # 3D buildings + trees (ENU) binned by render tile
 npm run render -- tlv-core -j 2        # open-data scene -> one ortho camera -> tiles (~0.2 s/tile)
+npm run render -- tlv-core --detail   # also retain 10 cm/pixel raw tiles; painter inputs stay 25 cm/pixel
 npm run paint -- tlv-core --near 32.064,34.775 --radius 2   # Codex repaint (optional, slow)
 npm run export -- rothschild tlv-core  # changed web tiles + data into the local cache (all areas of one region)
 npm run dev                            # preview: local cache over production tiles
@@ -143,8 +155,20 @@ npm -w pipeline exec tsx src/film.ts http://localhost:<port>/ ../video/tel-aviv-
 | publish | `pipeline/src/publish.ts` | Uploads the cache to the R2 bucket (tiles and previews first, `world.json` last), checks every upload, records the published state, empties the cache. |
 | web | `web/src/scripts/map.ts`, `traffic.ts`, `cats.ts`, `sky.ts` | OpenSeadragon deep zoom: a sparse pyramid with a tile index (no 404s), level blending, and zoom limited to the metro. A canvas overlay draws borders, labels, and simulated cars and buses on OSM roads (split at every shared node): lanes within the drawn asphalt, car following with safe gaps, junctions taken in turns by approach, drifting cruise speeds; hidden behind buildings using the height pass and under bridges (higher OSM layer). A few street cats (~1 per 900 m of street) sit and stroll on the pavements when zoomed in close; small flocks of green parakeets dart over the streets, and every ~2 min an airliner comes in from the sea on the Ben Gurion approach and fades out inland. Keys: **B** borders · **T** traffic · **P** raw render · **I** about · **V** video mode (`?video`). `/#metro` shows the whole metro. |
 
+Surface parking polygons get schematic bay markings and driving aisles clipped to their boundaries. These indicate parking to the painter, rather than surveyed stall positions; explicitly unpaved lots are left unmarked and underground or multi-storey parking is excluded from the ground surface.
+
+Mapped playground polygons contain simple 3D slides, swings and climbing frames in both colour and height renders, so the painter can recognise and repaint the equipment. Placement is schematic: up to three pieces fit inside each boundary with clearance from edges and holes; polygons too narrow to fit equipment are left as play surfaces. Individual equipment locations and types are not surveyed.
+
+Mapped bus stops have simple 3D signs; explicitly mapped shelters also get a roof and bench. Stops without a usable passenger location beside a road are skipped, including road-centre vehicle stop positions. The street furniture is schematic rather than surveyed.
+
+Named OSM shops, cafés, services and offices get schematic storefront signs where a building and street-facing façade can be matched unambiguously. Original-script names are drawn as shaped text and baked into both raw and painted imagery, with building/tree occlusion. Exact signboards are restored after painting and window blending, so image generation does not have to spell the names. Unnamed, inactive, upper-floor, unmatched, overlapping or excessively long names are omitted; dimensions and sign positions are illustrative. Lettering is naturally small at overview zoom levels.
+
+The new POIs are fetched separately into `data/raw/<area>/items.json`; older areas still work without this file. To add them to an existing area, run `fetch`, `ground`, `scene`, then `render -- <area> --force` (and `--detail` if wanted). Render also writes transparent `signs/` tiles, plus `signs-detail/` with `--detail`. Paint draft/test previews restore the same signs. Repaint a small test patch to review the new street furniture before painting more. `paint -- <area> --assemble` can restore signs onto existing paintings, but existing paintings need repainting to acquire bus-stop geometry. Export locally for review; publishing and deployment remain separate actions.
+
 **Add an area:** draw it in the editor, or add its bbox and region to `areas` in `shared/src/world.json`, then run fetch, ground, scene, render, paint and export.
 Areas of one region share its camera and grid, so they line up.
+
+An area's saved bbox is its requested coverage. The editor shows a faint dashed **generation ghost** around it: the projected rectangle is expanded for the map's soft edge and rounded outward to full render tiles. Fetch, ground, scene, render and painting include those surroundings, so the angle and edge fade do not cut into the selected area. Source downloads also allow for buildings up to 600 m tall. Existing areas gain the extra coverage on their next full fetch → ground → scene → render build; old paintings are preserved. This increases the number of tiles to render and paint, especially for small selections.
 
 **Add a city:** create a city view in the editor, or add it to `cities` in `shared/src/world.json` (centre + width), and render its areas.
 Far away: create a region (origin, heading, municipalities, credits), run `npm -w pipeline run boundaries -- <region>`, then areas and cities as above.

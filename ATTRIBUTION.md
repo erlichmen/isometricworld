@@ -26,13 +26,24 @@ Each region lists its own credit lines in `shared/src/world.json` (`regions.<id>
 
 | Source | Used for | Licence | Obligations |
 |---|---|---|---|
-| [OpenStreetMap](https://www.openstreetmap.org/copyright) (via [Overpass](https://overpass-api.de/) with [Private.coffee](https://overpass.private.coffee/) and [VK Maps](https://maps.mail.ru/osm/tools/overpass/) as download fallbacks) | ground (roads, pavements, parks, beach, coastline, water, rail, landuse), buildings outside Tel Aviv-Yafo, municipal borders, roads for the traffic animation | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | "© OpenStreetMap contributors" visible with the map and videos. Map images and videos are Produced Works (no share-alike on them). The data the pipeline derives by joining OSM with other data is a Derivative Database: it is not redistributed, and `pipeline/` (this repository) is the published method to recreate it. |
+| [OpenStreetMap](https://www.openstreetmap.org/copyright) (via [Overpass](https://overpass-api.de/) with [Private.coffee](https://overpass.private.coffee/) and [VK Maps](https://maps.mail.ru/osm/tools/overpass/) as download fallbacks) | ground (roads, pavements, parks, beach, coastline, water, rail, landuse), buildings outside Tel Aviv-Yafo, municipal borders, roads for the traffic animation, passenger bus-stop locations and shelter tags, business locations and original-script names on schematic storefront signs | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) | "© OpenStreetMap contributors" visible with the map and videos. Map images and videos are Produced Works (no share-alike on them). The data the pipeline derives by joining OSM with other data is a Derivative Database: it is not redistributed, and `pipeline/` (this repository) is the published method to recreate it. |
 | [OpenStreetMap Standard map](https://www.openstreetmap.org/copyright) (`tile.openstreetmap.org`) | local editor background for locating and drawing areas; not used as painting or pipeline input | OSM open-data attribution and the [OSMF Tile Usage Policy](https://operations.osmfoundation.org/policies/tiles/) | Visible © OpenStreetMap contributors link. Direct browser requests preserve Referer and normal HTTP caching; only viewed tiles are loaded. No bulk download, offline cache or tile prefetch. OSM is already included in every region's credits. |
 | [Photon](https://photon.komoot.io/) (OpenStreetMap geocoding, public service by komoot) | local editor place/address search to center the geographic view | [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) for OSM data; Photon software is [Apache-2.0](https://github.com/komoot/photon) | Existing visible © OpenStreetMap contributors credit and an editor Photon link. Explicit user searches only, at most one upstream request per second, limited results and cached repeated queries; public service subject to fair-use throttling and availability. Search results do not alter region definitions automatically or enter the render/paint pipeline; OSM is already credited by each region. |
 | [Tel Aviv-Yafo Municipality GIS](https://opendatasource.tel-aviv.gov.il/) (layer 513 buildings, layer 574 tree canopy 2024) | building footprints and surveyed heights, trees in Tel Aviv-Yafo | Municipal open-data terms (the Hebrew text is binding) | Cite the source. |
 | [Copernicus DEM GLO-30](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM) (AWS Open Data) | terrain height | Copernicus DEM licence: free, including commercial use | "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved". |
 
 None of this data is in the repository: `npm run fetch` downloads it into `data/` (ignored by git).
+
+### Optional OSM download service
+
+[overpass.ch](https://overpass.ch/) is an optional first provider for pipeline OSM downloads when
+`OVERPASS_CH_API_KEY` is configured. It serves the same OpenStreetMap data under ODbL 1.0, used for the
+OSM purposes listed above. Its [attribution requirements](https://overpass.ch/docs#attribution) are the
+existing “© OpenStreetMap contributors” notice and OSM copyright link; these already appear in every
+region's credits and the map footer. No separate provider credit is required for interpreter results.
+The [service terms](https://overpass.ch/legal/terms) restrict the free plan to non-commercial use;
+commercial use requires a suitable plan. Only the Overpass interpreter is used, not its imagery,
+map tiles, geocoding or elevation services.
 
 ## AI painting
 

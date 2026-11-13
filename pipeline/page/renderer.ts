@@ -1,21 +1,26 @@
 /**
  * Headless renderer page: open-data 3D scene through one orthographic camera.
- * Terrain + ground surface (OSM, drawn per tile onto a canvas texture) + extruded buildings + trees.
+ * Terrain + ground surface (OSM, drawn per tile onto a canvas texture) + buildings, trees and playground equipment.
  * Driven by src/render.ts via Playwright: window.renderTile(tx, ty) -> PNG data.
  */
 import * as THREE from "three";
 import { CAMERA, axes, ecefToEnu, llhToEcef, tileCamera, useRegion } from "../src/camera.ts";
 import { drawGround, type Feature } from "./ground.ts";
+import { buildPlaygrounds } from './playgrounds.ts';
+import { buildBusStops, buildBusinessSigns, disposeSigns } from './map-items.ts';
+import type { BusinessSign, MapItem } from '../src/map-items.ts';
 
 const params = new URLSearchParams(location.search);
 useRegion(params.get("region") ?? "israel-center"); // before any projection below
 const SS = Number(params.get("ss") ?? 2); // supersampling
-const SIZE = CAMERA.tile * SS;
+const OUTPUT_SIZE = Number(params.get('size') ?? CAMERA.tile);
+if (![1024, 2560].includes(OUTPUT_SIZE) || ![1, 2, 3, 4].includes(SS)) throw new Error('Unsupported render resolution');
+const SIZE = OUTPUT_SIZE * SS;
 const HEIGHT_SIZE = 256;
 /** Ground texture resolution (m per texel); the render samples ~0.125 m across, 0.18 m in depth. */
-const GROUND_MPT = 0.15;
+const GROUND_MPT = Math.min(0.15, CAMERA.tile * CAMERA.mpp / OUTPUT_SIZE);
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: false });
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, alpha: true });
 renderer.setPixelRatio(1);
 renderer.setSize(SIZE, SIZE);
 renderer.setClearColor(0x000000, 1);
@@ -54,6 +59,14 @@ function ground(x: number, y: number): number {
 }
 
 const groundTexture = new THREE.CanvasTexture(document.createElement("canvas"));
+scene.add(buildPlaygrounds(features, ground));
+const itemResponse = await fetch('/ground/items.json');
+const items: MapItem[] = itemResponse.ok ? await itemResponse.json() : [];
+scene.add(buildBusStops(items, ground));
+const signs = new THREE.Group();
+scene.add(signs);
+const signScene = new THREE.Scene();
+const depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false });
 groundTexture.colorSpace = THREE.SRGBColorSpace;
 groundTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
 const groundMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ map: groundTexture }));
@@ -136,6 +149,7 @@ type P2 = [number, number];
 export interface TileObjects {
   b: Array<[P2[], number, number, number | null]>; // ring, height, style, ground hint (ellipsoid)
   t: Array<[number, number, number, number]>;      // x, y, radius, crown height
+  s?: BusinessSign[];
 }
 
 /** wall, roof colours per style (see scene.ts): bauhaus, residential, public, tower, shed, modern */
@@ -368,6 +382,9 @@ function placeCamera(tx: number, ty: number) {
 async function renderTile(tx: number, ty: number, data?: TileObjects) {
   placeCamera(tx, ty);
   buildObjects(data ?? { b: [], t: [] });
+  disposeSigns(signs);
+  const builtSigns = buildBusinessSigns(data?.s ?? [], ground);
+  while (builtSigns.children.length) signs.add(builtSigns.children[0]);
   buildGround(tx, ty, data);
   renderer.setRenderTarget(null);
   renderer.render(scene, camera);
@@ -383,7 +400,20 @@ async function renderTile(tx: number, ty: number, data?: TileObjects) {
   renderer.readRenderTargetPixels(heightTarget, 0, 0, HEIGHT_SIZE, HEIGHT_SIZE, buf);
   renderer.setRenderTarget(null);
   scene.overrideMaterial = null;
-  return { color, height: bufToB64(buf) };
+  // Keep normal depth occlusion but leave everything except the exact signboards transparent.
+  scene.remove(signs);
+  scene.overrideMaterial = depthOnly;
+  renderer.setClearColor(0x000000, 0);
+  renderer.render(scene, camera);
+  scene.overrideMaterial = null;
+  signScene.add(signs);
+  renderer.autoClear = false;
+  renderer.render(signScene, camera);
+  renderer.autoClear = true;
+  const lettering = renderer.domElement.toDataURL('image/png');
+  scene.add(signs);
+  renderer.setClearColor(0x000000, 1);
+  return { color, height: bufToB64(buf), signs: lettering };
 }
 
 function bufToB64(buf: Uint8Array) {

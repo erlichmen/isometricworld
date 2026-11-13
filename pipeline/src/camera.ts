@@ -9,6 +9,7 @@
  * Every CLI picks its region with useRegion() (from its area) before any projection.
  */
 import { REGIONS } from "./places.ts";
+import type { Region } from "./places.ts";
 
 /** Fixed for every region: the house style. */
 export const CAMERA = {
@@ -20,9 +21,10 @@ export const CAMERA = {
 } as const;
 
 let region = "israel-center";
+let definition = REGIONS[region];
 /** Full camera of the active region (style + origin + heading), as written to manifests/world.json. */
 export function camera() {
-  const r = REGIONS[region];
+  const r = definition;
   return { region, origin: r.origin, headingDeg: r.headingDeg, ...CAMERA };
 }
 export function activeRegion() { return region; }
@@ -46,7 +48,7 @@ export function llhToEcef(lat: number, lon: number, h: number): Vec3 {
 
 /** ENU basis vectors (in ECEF) and the origin point. */
 function enuFrame() {
-  const { lat, lon, h } = REGIONS[region].origin;
+  const { lat, lon, h } = definition.origin;
   const φ = rad(lat), λ = rad(lon);
   const east: Vec3 = [-Math.sin(λ), Math.cos(λ), 0];
   const north: Vec3 = [-Math.sin(φ) * Math.cos(λ), -Math.sin(φ) * Math.sin(λ), Math.cos(φ)];
@@ -80,7 +82,7 @@ export function ecefToEnu(p: Vec3): Vec3 {
 
 /** Camera axes in ENU. */
 export function axes() {
-  const h = rad(REGIONS[region].headingDeg), p = rad(CAMERA.pitchDeg);
+  const h = rad(definition.headingDeg), p = rad(CAMERA.pitchDeg);
   const fwd: Vec3 = [Math.sin(h), Math.cos(h), 0];
   const right: Vec3 = [Math.cos(h), -Math.sin(h), 0];
   const up: Vec3 = [fwd[0] * Math.sin(p), fwd[1] * Math.sin(p), Math.cos(p)];
@@ -90,9 +92,10 @@ export function axes() {
 let AX = axes();
 
 /** Switch every projection to another region's camera. */
-export function useRegion(id: string) {
-  if (!REGIONS[id]) throw new Error(`unknown region ${id}`);
+export function useRegion(id: string, draft: Region = REGIONS[id]) {
+  if (!draft) throw new Error(`unknown region ${id}`);
   region = id;
+  definition = draft;
   FRAME = enuFrame();
   AX = axes();
 }
@@ -109,6 +112,23 @@ export function enuToPixel([e, n, u]: Vec3): [number, number] {
 /** lat/lon/ellipsoid height -> global art pixel. */
 export function llhToPixel(lat: number, lon: number, h: number): [number, number] {
   return enuToPixel(ecefToEnu(llhToEcef(lat, lon, h)));
+}
+
+/** Invert the exact projection at a fixed ellipsoid height, including Earth's curvature. */
+export function pixelToLlh(x: number, y: number, h: number): [number, number] {
+  let { lat, lon } = definition.origin;
+  const step = 0.00001;
+  for (let i = 0; i < 8; i++) {
+    const [px, py] = llhToPixel(lat, lon, h);
+    if (Math.hypot(x - px, y - py) < 0.00001) return [lat, lon];
+    const a = llhToPixel(lat + step, lon, h), b = llhToPixel(lat, lon + step, h);
+    const ax = (a[0] - px) / step, ay = (a[1] - py) / step;
+    const bx = (b[0] - px) / step, by = (b[1] - py) / step;
+    const det = ax * by - ay * bx;
+    lat += ((x - px) * by - (y - py) * bx) / det;
+    lon += ((y - py) * ax - (x - px) * ay) / det;
+  }
+  throw new Error('Area is too far from its region camera to project generation coverage.');
 }
 
 /** Ellipsoid height of an ENU point (accurate to ~cm within tens of km). */

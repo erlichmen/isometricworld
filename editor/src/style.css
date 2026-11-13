@@ -791,7 +791,7 @@ h3 {
   color:var(--green);
 }
 
-#build-log {
+#build-log, #render-paint-log {
   white-space:pre-wrap;
   overflow-wrap:anywhere;
   background:#eaece3;
@@ -820,6 +820,26 @@ h3 {
   justify-content:space-between;
   align-items:center;
   gap:15px;
+}
+
+#render-paint-log {
+  max-height:120px;
+}
+
+#render-paint-progress {
+  width:100%;
+  flex-shrink:0;
+  accent-color:var(--green);
+  margin-bottom:8px;
+}
+
+#paint-preview {
+  align-self:flex-start;
+  margin-bottom:10px;
+}
+
+#render-preview-status {
+  font-size:12px;
 }
 
 .render-dialog h2 {
@@ -1171,3 +1191,7 @@ dialog .muted {
     font-size:24px;
   }
 }
+
+.paint-tile { border: 1px solid rgba(30, 85, 130, .7); box-sizing: border-box; pointer-events: none; color: #12324a; background: rgba(255,255,255,.03); font-size: 11px; padding: 3px; overflow: hidden; }
+.paint-tile[aria-pressed="true"] { background: rgba(40, 140, 220, .28); border: 3px solid #1574bd; }
+.paint-tile:focus-visible { outline: 3px solid #f0a025; outline-offset: -4px; }

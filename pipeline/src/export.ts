@@ -26,12 +26,13 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
-import { AREAS, GROUND_H, areaPolygon, insideDistance, openArea } from "./areas.ts";
+import { AREAS, EDGE_FADE_PX, GROUND_H, areaPolygon, insideDistance, openArea } from "./areas.ts";
 import { CAMERA, activeRegion, axes, camera, ecefToEnu, enuToPixel, llhToEcef, llhToPixel } from "./camera.ts";
 import { HOSTING } from "./hosting.ts";
 import { DERIVED, RAW, WEB_CACHE, WEB_STATE, readJson } from "./paths.ts";
 import { CITIES, REGIONS } from "./places.ts";
 import { readHeights } from "./heights.ts";
+import { selectedPaintDirectory } from "./paint-output.ts";
 
 const TS = 512;                  // web tile size
 const SPLIT = CAMERA.tile / TS;  // web tiles per art tile edge
@@ -43,7 +44,7 @@ const MARGIN = 16; // neighbour pixels used when building each zoomed-out tile
 /** Soft map edge: tiles fade out toward the areas' true outline instead of ending in tile steps.
  *  Fully transparent within EDGE0 of the outline (half a render tile's diagonal: the staircase
  *  never shows), fully opaque from EDGE1 in. */
-const EDGE0 = 760, EDGE1 = EDGE0 + 1800;
+const EDGE0 = 760, EDGE1 = EDGE_FADE_PX;
 let outlines: Array<Array<[number, number]>> = [];
 /** web/src/pages/index.astro #map background (#0e0f12): the edge fades into it */
 const BG = [14, 15, 18];
@@ -162,6 +163,7 @@ async function pool(jobs: Array<() => Promise<void>>) {
 async function exportLayer(layer: string, sources: Map<Key, string>) {
   index[layer] = {};
   const root = join(OUT, "tiles", layer);
+  const outlineHash = hash(JSON.stringify(outlines));
   // which source (path + mtime) produced each native tile last time, and every tile's content hash
   const st = (state.layers[layer] ??= { sources: {}, hashes: {} });
   const prevSources = st.sources, nextSources: Record<string, string> = {}, hashes: Record<string, string> = {};
@@ -178,7 +180,7 @@ async function exportLayer(layer: string, sources: Map<Key, string>) {
   for (const [k, file] of sources) {
     const [tx, ty] = parse(k);
     const painted = layer === "map" && file.includes("/paint/");
-    const m = statSync(file).mtimeMs, stamp = `${file}@${m}@edge${EDGE0}-${EDGE1}d${painted ? `@${DECK_STYLE}` : ""}@${FORMAT}${QUALITY}`;
+    const m = statSync(file).mtimeMs, stamp = `${file}@${m}@edge${EDGE0}-${EDGE1}d@${outlineHash}${painted ? `@${DECK_STYLE}` : ""}@${FORMAT}${QUALITY}`;
     for (let j = 0; j < SPLIT; j++)
       for (let i = 0; i < SPLIT; i++) {
         const x = tx * SPLIT + i, y = ty * SPLIT + j, h = st.hashes[`${NATIVE_Z}/${x}_${y}`];
@@ -556,7 +558,7 @@ async function main() {
   const from = [pendingFile(), publishedFile()].find(existsSync);
   if (from) state = readJson(from);
   console.log(`  ${activeRegion()}: ${from ? `changes since ${from === pendingFile() ? "the last (unpublished) export" : "the published state"}` : "no published state: building everything"}`);
-  outlines = areas.map((a) => areaPolygon(AREAS[a].bbox));
+  outlines = areas.map((a) => readJson(join(DERIVED, a, 'manifest.json')).generation?.outline ?? areaPolygon(AREAS[a].bbox));
   const photo = new Map<Key, string>(), art = new Map<Key, string>();
   const attributions = new Set<string>();
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -564,11 +566,11 @@ async function main() {
     const dir = join(DERIVED, a);
     const m = readJson(join(dir, "manifest.json"));
     (m.attributions as string[]).flatMap((s) => s.split(";")).map((s) => s.trim()).filter(Boolean).forEach((s) => attributions.add(s));
-    for (const [layer, map] of [["render", photo], ["paint", art]] as const) {
-      if (!existsSync(join(dir, layer))) continue;
-      for (const f of readdirSync(join(dir, layer)).filter((f) => f.endsWith(".png"))) {
+    for (const [source, map] of [[join(dir, "render"), photo], [selectedPaintDirectory(dir, m), art]] as const) {
+      if (!existsSync(source)) continue;
+      for (const f of readdirSync(source).filter((f) => f.endsWith(".png"))) {
         const [tx, ty] = parse(f.replace(".png", ""));
-        map.set(key(tx, ty), join(dir, layer, f));
+        map.set(key(tx, ty), join(source, f));
         x0 = Math.min(x0, tx * CAMERA.tile); y0 = Math.min(y0, ty * CAMERA.tile);
         x1 = Math.max(x1, (tx + 1) * CAMERA.tile); y1 = Math.max(y1, (ty + 1) * CAMERA.tile);
       }

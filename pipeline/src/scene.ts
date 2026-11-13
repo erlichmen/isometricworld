@@ -10,9 +10,10 @@
  */
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { openArea } from "./areas.ts";
+import { generationCoverage, openArea } from "./areas.ts";
 import { CAMERA, ecefToEnu, enuToPixel, llhToEcef } from "./camera.ts";
 import { DERIVED, RAW, readJson } from "./paths.ts";
+import { businessSigns, type BusinessSign, type MapItem } from './map-items.ts';
 
 type P2 = [number, number];
 const T = CAMERA.tile;
@@ -89,6 +90,8 @@ function style(height: number, kind: string, id: number, year?: number | null) {
 const name = process.argv[2] ?? "tlv-core";
 const bbox = openArea(name).bbox;
 const raw = join(RAW, name);
+const generation = generationCoverage(bbox);
+if (!existsSync(join(raw, 'coverage.json')) || JSON.stringify(readJson(join(raw, 'coverage.json'))) !== JSON.stringify(generation)) throw new Error(`run: npm run fetch -- ${name} (generation surroundings changed)`);
 const out = join(DERIVED, name, "scene");
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
@@ -202,12 +205,12 @@ for (const f of can.features) {
 console.log(`  tree crowns: ${trees.length}`);
 
 // 4. Bin objects by the render tiles they can appear on (base … top, + margin).
-const bins = new Map<string, { b: Array<[P2[], number, number, number | null]>; t: Array<[number, number, number, number]> }>();
+const bins = new Map<string, { b: Array<[P2[], number, number, number | null]>; t: Array<[number, number, number, number]>; s: BusinessSign[] }>();
 const add = (minx: number, miny: number, maxx: number, maxy: number, fn: (bin: any) => void) => {
   for (let ty = Math.floor((miny - 8) / T); ty <= Math.floor((maxy + 8) / T); ty++)
     for (let tx = Math.floor((minx - 8) / T); tx <= Math.floor((maxx + 8) / T); tx++) {
       const k = `${tx}_${ty}`;
-      if (!bins.has(k)) bins.set(k, { b: [], t: [] });
+      if (!bins.has(k)) bins.set(k, { b: [], t: [], s: [] });
       fn(bins.get(k)!);
     }
 };
@@ -224,6 +227,18 @@ for (const t of trees) {
   add(Math.min(a[0], c[0]) - r, Math.min(a[1], c[1]) - r, Math.max(a[0], c[0]) + r, Math.max(a[1], c[1]) + r,
     (bin) => bin.t.push(t.map((v) => Math.round(v * 10) / 10) as [number, number, number, number]));
 }
+const itemFile = join(DERIVED, name, 'ground', 'items.json');
+if (existsSync(itemFile)) {
+  const signs = businessSigns(readJson<MapItem[]>(itemFile), buildings, readJson(join(DERIVED, name, 'ground', 'features.json')));
+  for (const sign of signs) {
+    const points = [GROUND_GUESS - 15, GROUND_GUESS + 25 + sign.z + sign.height].map(z => enuToPixel([...sign.p, z]));
+    const radius = sign.width / CAMERA.mpp;
+    add(Math.min(...points.map(p => p[0])) - radius, Math.min(...points.map(p => p[1])) - radius,
+      Math.max(...points.map(p => p[0])) + radius, Math.max(...points.map(p => p[1])) + radius, bin => bin.s.push(sign));
+  }
+  console.log(`  business sign placements: ${signs.length}`);
+}
 for (const [k, v] of bins) writeFileSync(join(out, `${k}.json`), JSON.stringify(v));
+writeFileSync(join(out, 'coverage.json'), JSON.stringify(generation));
 console.log(`  ${bins.size} tile bins -> ${out}`);
 if (!existsSync(join(DERIVED, name))) mkdirSync(join(DERIVED, name), { recursive: true });

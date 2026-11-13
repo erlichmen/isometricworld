@@ -10,14 +10,16 @@
  *         data/derived/<area>/ground/height.bin    Float32 ENU "up" of the ground per grid node
  *         data/derived/<area>/ground/features.json drawable features in ENU (see Feature)
  */
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import sharp from "sharp";
-import { openArea } from "./areas.ts";
+import { generationCoverage, openArea } from "./areas.ts";
 import { camera, ecefToEnu, llhToEcef } from "./camera.ts";
 import { DERIVED, RAW, readJson } from "./paths.ts";
 import { SEA_H } from "./heights.ts";
 import { ROAD, isOneway, roadWidth } from "./roadspec.ts";
+import { simplifyLine, simplifyRing } from './ground-geometry.ts';
+import { mapItems } from './map-items.ts';
 
 type P2 = [number, number];
 /** Geoid undulation off Tel Aviv: orthometric (MSL) + this = ellipsoid height (= sea level). */
@@ -30,11 +32,14 @@ const R_EARTH = 6371000;
  * k: kind (drawn by page/renderer.ts), r: polygon rings (even-odd) or l: polyline,
  * w: line width (m), o: one-way, n: lanes, y: layer (bridges above)
  */
-export interface Feature { k: string; r?: P2[][]; l?: P2[]; w?: number; o?: 1; n?: number; y?: number; j?: number[][] }
+export interface Feature { k: string; r?: P2[][]; l?: P2[]; w?: number; o?: 1; n?: number; y?: number; j?: number[][]; markings?: false }
 
 const name = process.argv[2] ?? "tlv-core";
 const area = openArea(name);
-const [S, W, N, E] = area.bbox;
+const generation = generationCoverage(area.bbox);
+const coverageFile = join(RAW, name, 'coverage.json');
+if (!existsSync(coverageFile) || JSON.stringify(readJson(coverageFile)) !== JSON.stringify(generation)) throw new Error(`run: npm run fetch -- ${name} (generation surroundings changed)`);
+const [S, W, N, E] = generation.bbox;
 const bb = [S - MARGIN, W - MARGIN, N + MARGIN, E + MARGIN];
 const out = join(DERIVED, name, "ground");
 mkdirSync(out, { recursive: true });
@@ -43,33 +48,6 @@ const toEnu = (lon: number, lat: number): P2 => { const p = ecefToEnu(llhToEcef(
 const r1 = (v: number) => Math.round(v * 10) / 10;
 
 // ---- geometry helpers --------------------------------------------------------------------------
-function simplifyLine(r: P2[], tol: number): P2[] {
-  if (r.length <= 2) return r;
-  const keep = new Uint8Array(r.length);
-  keep[0] = keep[r.length - 1] = 1;
-  const stack: Array<[number, number]> = [[0, r.length - 1]];
-  while (stack.length) {
-    const [a, b] = stack.pop()!;
-    let best = -1, bi = -1;
-    const [ax, ay] = r[a], [bx, by] = r[b];
-    const L = Math.hypot(bx - ax, by - ay) || 1e-9;
-    for (let i = a + 1; i < b; i++) {
-      const d = Math.abs((bx - ax) * (ay - r[i][1]) - (ax - r[i][0]) * (by - ay)) / L;
-      if (d > best) { best = d; bi = i; }
-    }
-    if (best > tol) { keep[bi] = 1; stack.push([a, bi], [bi, b]); }
-  }
-  return r.filter((_, i) => keep[i]).map(([x, y]) => [r1(x), r1(y)]);
-}
-
-/** Douglas-Peucker on a closed ring: split at the vertex farthest from the start (a zero chord keeps nothing). */
-function simplifyRing(r: P2[], tol: number): P2[] {
-  let far = 0;
-  r.forEach((p, i) => { if (Math.hypot(p[0] - r[0][0], p[1] - r[0][1]) > Math.hypot(r[far][0] - r[0][0], r[far][1] - r[0][1])) far = i; });
-  if (far === 0) return [];
-  return [...simplifyLine(r.slice(0, far + 1), tol).slice(0, -1), ...simplifyLine([...r.slice(far), r[0]], tol)];
-}
-
 /** Join way pieces sharing endpoints into chains (closed rings where they close). */
 function joinWays(pieces: P2[][]): P2[][] {
   const key = (p: P2) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`;
@@ -135,7 +113,7 @@ function areaKind(t: Record<string, string>): string | null {
     || ["grass", "meadow", "village_green", "recreation_ground", "flowerbed"].includes(lu)) return "park";
   if (["farmland", "orchard", "allotments", "plant_nursery", "greenhouse_horticulture", "vineyard"].includes(lu)) return "farm";
   if (["construction", "brownfield", "greenfield", "landfill"].includes(lu)) return "dirt";
-  if (am === "parking") return "parking";
+  if (am === "parking") return t.parking === 'underground' || t.parking === 'multi-storey' || t.location === 'underground' ? null : "parking";
   if (t["area:highway"] || t.place === "square" || (t.highway === "pedestrian" && t.area === "yes")
     || ["pier", "breakwater", "groyne"].includes(t.man_made)) return "paving";
   if (["school", "university", "college", "hospital"].includes(am)) return "campus";
@@ -198,7 +176,8 @@ for (const el of osm.elements) {
   if (!k) continue;
   const r = rings.map((q) => simplifyRing(q, 0.3)).filter((q) => q.length >= 4);
   if (!r.length) continue;
-  features.push({ k, r });
+  const unmarked = k === 'parking' && t.surface && !['asphalt', 'paved', 'concrete', 'concrete:plates', 'paving_stones', 'sett'].includes(t.surface);
+  features.push({ k, r, ...(unmarked ? { markings: false as const } : {}) });
   if (k === "water") water.push(r);
 }
 
@@ -310,8 +289,10 @@ for (let iy = 0; iy < grid.ny; iy++) for (let ix = 0; ix < grid.nx; ix++) {
 }
 
 writeFileSync(join(out, "height.bin"), Buffer.from(h.buffer));
-writeFileSync(join(out, "meta.json"), JSON.stringify({ ...grid, step: STEP }));
+writeFileSync(join(out, "meta.json"), JSON.stringify({ ...grid, step: STEP, generation }));
 writeFileSync(join(out, "features.json"), JSON.stringify(features));
+const itemFile = join(RAW, name, 'items.json');
+writeFileSync(join(out, 'items.json'), JSON.stringify(mapItems(existsSync(itemFile) ? readJson(itemFile).elements : [], toEnu, features)));
 let lo = Infinity, hi = -Infinity;
 for (const v of h) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
 console.log(`  terrain ${grid.nx}×${grid.ny} @ ${STEP} m, up ${lo.toFixed(1)}…${hi.toFixed(1)} m -> ${out}`);

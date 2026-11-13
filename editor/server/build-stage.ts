@@ -1,10 +1,10 @@
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { BuildManager, readJson } from './builds.ts';
+import { BuildManager, readJson, type BuildInput } from './builds.ts';
 
 const [root, id, stage] = process.argv.slice(2);
-if (!['fetch', 'ground', 'scene', 'render'].includes(stage)) throw new Error('Invalid build stage');
+if (!['fetch', 'ground', 'scene', 'render', 'paint', 'classify'].includes(stage)) throw new Error('Invalid build stage');
 const manager = new BuildManager(root), directory = manager.jobDirectory(id);
 // A stage cannot write pipeline data until its process-group ownership is durable.
 for (let i = 0; ; i++) {
@@ -13,6 +13,15 @@ for (let i = 0; ; i++) {
 }
 const lock = await readJson<{ id: string; childPid: number }>(manager.lockPath);
 if (lock.id !== id || lock.childPid !== process.pid) throw new Error('Stage ownership was lost');
-const job = await manager.readJob(id), script = join(root, 'pipeline/src', `${stage}.ts`);
-process.argv = [process.execPath, script, job.area, ...(stage === 'render' ? ['-j', '2'] : [])];
-await import(pathToFileURL(script).href);
+const job = await manager.readJob(id);
+const quick = stage === 'paint' && job.mode && job.mode !== 'final';
+const script = join(root, 'pipeline/src', `${quick ? 'paint-preview' : stage}.ts`);
+const input = await readJson<BuildInput>(join(directory, 'input.json'));
+const [south, west, north, east] = input.area.bbox;
+const styleFile = join(directory, 'style.json');
+if (stage === 'paint' && job.mode === 'tiles' && !input.tiles?.length) throw new Error('No selected tiles were recorded');
+const args = stage === 'fetch' && input.refreshOsm ? ['--refresh-osm'] : stage === 'render' ? ['-j', '2', '--force', '--detail'] : stage === 'classify' ? ['--output', styleFile]
+  : stage === 'paint' ? [...(quick ? ['--mode', job.mode!] : ['--center', `${(south + north) / 2},${(west + east) / 2}`]), '--style-file', styleFile, '--output', manager.paintDirectory(job)] : [];
+process.argv = [process.execPath, script, job.area, ...args, ...(stage === 'paint' && job.mode === 'tiles' ? ['--tiles', join(directory, 'tiles.json')] : [])];
+try { await import(pathToFileURL(script).href); }
+finally { process.disconnect?.(); }

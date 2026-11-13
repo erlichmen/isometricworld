@@ -12,6 +12,21 @@ const SERVERS = [
   "https://overpass.private.coffee/api/interpreter",
   "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ];
+const OVERPASS_CH = 'https://api.overpass.ch/v1/interpreter';
+let overpassChQueue: Promise<unknown> = Promise.resolve();
+let lastOverpassChStart = -Infinity;
+
+function limitedOverpassCh(request: () => Promise<OsmData>) {
+  const task = overpassChQueue.then(async () => {
+    const delay = 2000 - (performance.now() - lastOverpassChStart);
+    if (delay > 0) await scheduler.wait(Math.ceil(delay));
+    lastOverpassChStart = performance.now();
+    return request();
+  });
+  // shortcut: shared across downloads in this process; coordinate externally for multiple CLI processes.
+  overpassChQueue = task.catch(() => {});
+  return task;
+}
 
 function checked(value: unknown): OsmData {
   const data = value as OsmData | null;
@@ -47,30 +62,37 @@ async function readResponse(response: Response) {
 }
 
 /** Fetch sequential small patches, retaining complete geometry and resumable parts. */
-export async function fetchOsm(bbox: Bbox, selectors: (box: string) => string, file: string, label: string): Promise<OsmData> {
+export async function fetchOsm(bbox: Bbox, selectors: (box: string) => string, file: string, label: string, refresh = false): Promise<OsmData> {
   validateBbox(bbox);
   const [s, w, n, e] = bbox;
   const rows = Math.ceil((n - s) / 0.02), columns = Math.ceil((e - w) / 0.02);
   if (rows * columns > 256) throw new Error("OSM area is too large. Split it into smaller areas before fetching.");
+  const apiKey = process.env.OVERPASS_CH_API_KEY?.trim();
+  const servers = apiKey ? [OVERPASS_CH, ...SERVERS] : SERVERS;
   let preferred = 0;
   async function request(query: string) {
     const errors: string[] = [];
-    for (let attempt = 0; attempt < SERVERS.length * 2; attempt++) {
-      if (attempt === SERVERS.length) { console.warn("  overpass: retrying public servers in 5 seconds…"); await scheduler.wait(5000); }
-      const index = (preferred + attempt) % SERVERS.length, endpoint = SERVERS[index];
+    for (let attempt = 0; attempt < servers.length * 2; attempt++) {
+      if (attempt === servers.length) { console.warn("  overpass: retrying servers in 5 seconds…"); await scheduler.wait(5000); }
+      const index = (preferred + attempt) % servers.length, endpoint = servers[index];
       try {
-        const response = await fetch(endpoint, {
-          method: "POST", body: new URLSearchParams({ data: query }), redirect: "error", signal: AbortSignal.timeout(45_000),
-          headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", "User-Agent": "isometric-world/0.3 (+https://github.com/erlichmen/isometricworld; open-data map)" },
-        });
-        if (!response.ok) { await response.body?.cancel(); throw new Error(`HTTP ${response.status}`); }
-        const data = await readResponse(response);
-        preferred = index;
+        const download = async () => {
+          const response = await fetch(endpoint, {
+            method: "POST", body: new URLSearchParams({ data: query }), redirect: "error", signal: AbortSignal.timeout(45_000),
+            headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json", "User-Agent": "isometric-world/0.3 (+https://github.com/erlichmen/isometricworld; open-data map)",
+              ...(endpoint === OVERPASS_CH && apiKey ? { 'X-API-Key': apiKey } : {}) },
+          });
+          if (!response.ok) { await response.body?.cancel(); throw new Error(`HTTP ${response.status}`); }
+          return readResponse(response);
+        };
+        const data = await (endpoint === OVERPASS_CH ? limitedOverpassCh(download) : download());
+        preferred = apiKey ? 0 : index;
         return data;
       } catch (error) {
-        const message = `${new URL(endpoint).hostname}: ${error instanceof Error ? error.message : error}`;
+        const detail = error instanceof Error ? error.message : String(error);
+        const message = `${new URL(endpoint).hostname}: ${apiKey ? detail.replaceAll(apiKey, '[redacted]') : detail}`;
         errors.push(message);
-        console.warn(`  overpass ${message}${attempt + 1 < SERVERS.length * 2 ? "; trying the next public server" : ""}`);
+        console.warn(`  overpass ${message}${attempt + 1 < servers.length * 2 ? "; trying the next server" : ""}`);
       }
     }
     throw new Error(`OSM ${label} download failed (${errors.join("; ")}). Completed parts are cached; retry to resume.`);
@@ -85,7 +107,7 @@ export async function fetchOsm(bbox: Bbox, selectors: (box: string) => string, f
     const query = `[out:json][timeout:25][maxsize:67108864];\n(${selectors(box)});\nout body geom;`;
     const cached = join(dirname(file), "overpass", `${createHash("sha256").update(query).digest("hex")}.json`);
     let data: OsmData | undefined;
-    if (existsSync(cached)) {
+    if (!refresh && existsSync(cached)) {
       try { data = checked(JSON.parse(readFileSync(cached, "utf8"))); }
       catch { /* Re-fetch an incomplete part; keep completed parts intact. */ }
     }

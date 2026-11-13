@@ -5,6 +5,8 @@ import { validateWorld } from "../../shared/src/validate.ts";
 import type { FeatureCollection } from "../server/osm.ts";
 import type { PlaceResult } from "../server/search.ts";
 import { setupBuildPanel } from "./build-panel.ts";
+import { generationCoverage } from "../../pipeline/src/areas.ts";
+import { useRegion } from "../../pipeline/src/camera.ts";
 
 type Kind = "region" | "area" | "city";
 type Selection = { kind: Kind; id: string };
@@ -19,6 +21,7 @@ const make = <T extends keyof HTMLElementTagNameMap>(tag: T, text?: string, clas
   return node;
 };
 const tables = { region: "regions", area: "areas", city: "cities" } as const;
+const selectionKey = "isometric-world-editor-selection";
 const form = get<HTMLFormElement>("properties");
 const dialog = get<HTMLDialogElement>("create-dialog");
 const createForm = get<HTMLFormElement>("create-form");
@@ -153,6 +156,8 @@ function changeSelection(next: Selection) {
   const changedArea = selection?.kind === "area" || next.kind === "area";
   selection = next;
   regionId = nextRegion;
+  try { localStorage.setItem(selectionKey, JSON.stringify(next)); }
+  catch { /* Browser storage may be unavailable. Selection still works in memory. */ }
   if (changedRegion || changedArea) clearOsm();
   renderNavigation();
   renderProperties();
@@ -263,7 +268,7 @@ function renderProperties() {
     const a = item as Area;
     const bounds = section("GEOGRAPHIC BOUNDS");
     bounds.append(row(field("South", "south", a.bbox[0], { min: -90, max: 90 }), field("West", "west", a.bbox[1], { min: -180, max: 180 })), row(field("North", "north", a.bbox[2], { min: -90, max: 90 }), field("East", "east", a.bbox[3], { min: -180, max: 180 })));
-    bounds.append(make("p", "Drag the corner handles on the map to resize. Changes stay in your draft until saved.", "muted"));
+    bounds.append(make("p", "The solid outline is your selected coverage. The faint dashed ghost adds the surroundings needed for the angled map and its soft edge. Drag the corner handles to resize; changes stay in your draft until saved.", "muted"));
     const zoom = make("button", "Zoom to this area", "outline full");
     zoom.type = "button";
     zoom.addEventListener("click", fitSelection);
@@ -315,6 +320,8 @@ function geometryChanged() {
 function renderMap() {
   objects.clearLayers();
   const region = world.regions[regionId];
+  const cameraValid = validPoint([region.origin.lat, region.origin.lon]) && Number.isFinite(region.origin.h) && Number.isFinite(region.headingDeg);
+  if (cameraValid) useRegion(regionId, region);
   if (validPoint([region.origin.lat, region.origin.lon])) {
     const marker = L.marker([region.origin.lat, region.origin.lon], { icon: icon("region", selection.kind === "region"), draggable: !buildActive && selection.kind === "region" && !snapshot.locks[regionId], pmIgnore: true });
     marker.bindTooltip(tooltip(`${region.title} · origin`));
@@ -332,12 +339,21 @@ function renderMap() {
   for (const [id, area] of Object.entries(world.areas)) {
     if (area.region !== regionId || !validBounds(area.bbox)) continue;
     const selected = selection.kind === "area" && selection.id === id;
+    const ghost = cameraValid ? L.polygon([], { renderer: areaRenderer, className: `area-ghost${selected ? ' area-ghost-selected' : ''}`, color: '#8b9b7e', weight: 1, opacity: selected ? 0.65 : 0.3, dashArray: '4 6', fillOpacity: selected ? 0.08 : 0.025, interactive: false, pmIgnore: true }) : undefined;
+    const updateGhost = () => {
+      if (!ghost) return;
+      try { ghost.setLatLngs(generationCoverage(area.bbox).polygon); }
+      catch { ghost.setLatLngs([]); }
+    };
+    updateGhost();
+    if (ghost) objects.addLayer(ghost);
     const rectangle = L.rectangle([[area.bbox[0], area.bbox[1]], [area.bbox[2], area.bbox[3]]], { renderer: areaRenderer, color: selected ? "#557744" : "#8b9b7e", weight: selected ? 2 : 1, fill: false, dashArray: selected ? undefined : "6 5", pmIgnore: false });
     rectangle.bindTooltip(tooltip(area.title), { direction: "center" });
     rectangle.on("click", () => { if (!selected) changeSelection({ kind: "area", id }); });
     rectangle.on("pm:edit", () => {
       const b = rectangle.getBounds();
       area.bbox = [rounded(b.getSouth()), rounded(b.getWest()), rounded(b.getNorth()), rounded(b.getEast())];
+      updateGhost();
       geometryChanged();
     });
     objects.addLayer(rectangle);
@@ -364,7 +380,15 @@ function fitSelection() {
   if (selection.kind === "region") { fitRegion(); return; }
   if (selection.kind === "area") {
     const b = world.areas[selection.id].bbox;
-    if (validBounds(b)) map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: [65, 65], animate: false });
+    if (validBounds(b)) {
+      const bounds = L.latLngBounds([[b[0], b[1]], [b[2], b[3]]]);
+      const center = bounds.getCenter();
+      try { bounds.extend(generationCoverage(b).polygon); } catch { /* Invalid draft cameras still allow selection. */ }
+      // Keep the selected rectangle centered while leaving room for its asymmetric ghost.
+      const lat = Math.max(center.lat - bounds.getSouth(), bounds.getNorth() - center.lat);
+      const lon = Math.max(center.lng - bounds.getWest(), bounds.getEast() - center.lng);
+      map.fitBounds([[center.lat - lat, center.lng - lon], [center.lat + lat, center.lng + lon]], { padding: [65, 65], animate: false });
+    }
   } else {
     const city = world.cities[selection.id];
     if (validPoint(city.center) && Number.isFinite(city.widthM) && city.widthM > 0) {
@@ -551,13 +575,14 @@ async function load() {
   world = structuredClone(snapshot.world);
   baseline = JSON.stringify(world);
   const initialRegion = world.cities[world.defaultCity].region;
-  selection = { kind: "region", id: initialRegion };
-  regionId = initialRegion;
+  let restored: Selection = { kind: "region", id: initialRegion };
+  try {
+    const saved = JSON.parse(localStorage.getItem(selectionKey) ?? "null") as Selection | null;
+    if (saved && typeof saved.kind === "string" && Object.hasOwn(tables, saved.kind) && typeof saved.id === "string"
+      && Object.hasOwn(world[tables[saved.kind]], saved.id)) restored = { kind: saved.kind, id: saved.id };
+  } catch { /* Invalid or unavailable browser storage falls back to the default region. */ }
   clearOsm();
-  renderNavigation();
-  renderProperties();
-  renderMap();
-  fitRegion();
+  changeSelection(restored);
   for (const id of ["new-region", "new-area", "new-city", "fit", "draw-area", "place-city"]) button(id).disabled = false;
   regionSelect.disabled = false;
   updateState();

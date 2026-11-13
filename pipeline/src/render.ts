@@ -16,9 +16,9 @@ import { parseArgs } from "node:util";
 import * as esbuild from "esbuild";
 import { chromium, type Page } from "playwright-core";
 import sharp from "sharp";
-import { areaTiles, openArea } from "./areas.ts";
+import { areaTiles, generationCoverage, openArea } from "./areas.ts";
 import { CAMERA, camera, llhToPixel } from "./camera.ts";
-import { CHROME, CHROME_ARGS, DERIVED, PIPELINE, writeAtomic } from "./paths.ts";
+import { CHROME, CHROME_ARGS, DERIVED, PIPELINE, readJson, writeAtomic } from "./paths.ts";
 
 const { values: args, positionals } = parseArgs({
   allowPositionals: true,
@@ -26,6 +26,7 @@ const { values: args, positionals } = parseArgs({
     j: { type: "string", default: "3" },
     only: { type: "string" },
     force: { type: "boolean", default: false },
+    detail: { type: "boolean", default: false },
     ss: { type: "string", default: "2" },
     markers: { type: "string", default: "" },
   },
@@ -40,6 +41,10 @@ export const ATTRIBUTIONS = [
 ];
 
 const T = CAMERA.tile;
+const detailSize = 2560; // same 256 m footprint at 10 cm/pixel; painter inputs stay 1024 px
+const size = args.detail ? detailSize : T;
+if (![1, 2, 3, 4].includes(Number(args.ss))) throw new Error('--ss must be 1, 2, 3 or 4');
+if (!Number.isInteger(Number(args.j)) || Number(args.j) < 1 || Number(args.j) > 16) throw new Error('-j must be an integer from 1 to 16');
 
 
 
@@ -68,7 +73,7 @@ async function openPage(browser: Awaited<ReturnType<typeof chromium.launch>>, di
     return route.fulfill({ body: readFileSync(file), contentType: type });
   });
   page.on("pageerror", (e) => console.error("  [page]", e.message));
-  await page.goto(`http://iso.local/?region=${area.region}&ss=${args.ss}&markers=${encodeURIComponent(args.markers!)}`);
+  await page.goto(`http://iso.local/?region=${area.region}&ss=${args.ss}&size=${size}&markers=${encodeURIComponent(args.markers!)}`);
   await page.waitForFunction(() => window.ready === true, null, { timeout: 30_000 });
   return page;
 }
@@ -79,6 +84,10 @@ async function renderOne(page: Page, tx: number, ty: number, outDir: string) {
   const objects = existsSync(binFile) ? JSON.parse(readFileSync(binFile, "utf8")) : undefined;
   const r = await page.evaluate(([x, y, o]) => window.renderTile(x, y, o), [tx, ty, objects] as const);
   const color = Buffer.from(r.color.split(",")[1], "base64");
+  const signs = Buffer.from(r.signs.split(',')[1], 'base64');
+  if (args.detail) await writeAtomic(sharp(color).resize(size, size, { kernel: 'lanczos3' }).png({ compressionLevel: 6 }), join(outDir, 'render-detail', `${tx}_${ty}.png`));
+  if (args.detail) await writeAtomic(sharp(signs).resize(size, size).png(), join(outDir, 'signs-detail', `${tx}_${ty}.png`));
+  await writeAtomic(sharp(signs).resize(T, T).png(), join(outDir, 'signs', `${tx}_${ty}.png`));
   await writeAtomic(sharp(color).resize(T, T, { kernel: "lanczos3" }).png({ compressionLevel: 6 }), join(outDir, "render", `${tx}_${ty}.png`));
   // GL rows are bottom-up; flip so row 0 is the top of the tile.
   await writeAtomic(sharp(Buffer.from(r.height, "base64"), { raw: { width: 256, height: 256, channels: 4 } }).flip().png(), join(outDir, "height", `${tx}_${ty}.png`));
@@ -87,14 +96,22 @@ async function renderOne(page: Page, tx: number, ty: number, outDir: string) {
 
 async function main() {
   const outDir = join(DERIVED, areaName);
-  for (const d of ["render", "height"]) mkdirSync(join(outDir, d), { recursive: true });
+  const generation = generationCoverage(area.bbox);
+  for (const [file, stage] of [['ground/meta.json', 'ground'], ['scene/coverage.json', 'scene']]) {
+    const path = join(outDir, file);
+    const recorded = existsSync(path) ? readJson(path) : null;
+    if (JSON.stringify(stage === 'ground' ? recorded?.generation : recorded) !== JSON.stringify(generation)) throw new Error(`run: npm run ${stage} -- ${areaName} (generation surroundings changed)`);
+  }
+  const manifestPath = join(outDir, "manifest.json");
+  const coverageChanged = !existsSync(manifestPath) || JSON.stringify(readJson(manifestPath).generation) !== JSON.stringify(generation);
+  if (args.only && coverageChanged) throw new Error('Run a full render first to add generation surroundings before rendering individual tiles.');
+  for (const d of ["render", "height", 'signs', ...(args.detail ? ['render-detail', 'signs-detail'] : [])]) mkdirSync(join(outDir, d), { recursive: true });
   let tiles = areaTiles(area.bbox);
   const all = tiles;
   if (args.only) tiles = [args.only.split(",").map(Number) as [number, number]];
-  const todo = tiles.filter(([x, y]) => args.force || !existsSync(join(outDir, "render", `${x}_${y}.png`)));
-  console.log(`${areaName}: ${all.length} tiles, ${todo.length} to render`);
+  const todo = tiles.filter(([x, y]) => coverageChanged || args.force || !existsSync(join(outDir, "render", `${x}_${y}.png`)) || !existsSync(join(outDir, 'signs', `${x}_${y}.png`)) || args.detail && (!existsSync(join(outDir, 'render-detail', `${x}_${y}.png`)) || !existsSync(join(outDir, 'signs-detail', `${x}_${y}.png`))));
+  console.log(`${areaName}: ${all.length} tiles, ${todo.length} to render (${size} px; ${(T * CAMERA.mpp / size * 100).toFixed(0)} cm/pixel)`);
 
-  const manifestPath = join(outDir, "manifest.json");
   if (!existsSync(join(outDir, "ground", "meta.json"))) throw new Error(`run: npm run ground -- ${areaName}`);
 
   if (todo.length) {
@@ -106,25 +123,30 @@ async function main() {
     const jobs = Math.min(Number(args.j), todo.length);
     // contiguous row-major chunks keep each page's tile cache warm
     const chunk = Math.ceil(todo.length / jobs);
-    await Promise.all(Array.from({ length: jobs }, async (_, w) => {
-      const mine = todo.slice(w * chunk, (w + 1) * chunk);
-      const page = await openPage(browser, dist);
-      for (const [x, y] of mine) {
-        try {
-          await renderOne(page, x, y, outDir);
-        } catch (e) {
-          console.error(`  ${x}_${y}: FAILED ${(e as Error).message}`);
+    const failures: string[] = [];
+    try {
+      await Promise.all(Array.from({ length: jobs }, async (_, w) => {
+        const mine = todo.slice(w * chunk, (w + 1) * chunk);
+        const page = await openPage(browser, dist);
+        for (const [x, y] of mine) {
+          try {
+            await renderOne(page, x, y, outDir);
+          } catch (e) {
+            failures.push(`${x}_${y}`);
+            console.error(`  ${x}_${y}: FAILED ${(e as Error).message}`);
+          }
         }
-      }
-      await page.context().close();
-    }));
-    await browser.close();
+        await page.context().close();
+      }));
+    } finally { await browser.close(); }
+    if (failures.length) throw new Error(`Rendering failed for ${failures.length} tiles: ${failures.join(', ')}`);
   }
 
   writeFileSync(manifestPath, JSON.stringify({
-    area: areaName, title: area.title, bbox: area.bbox, camera: camera(),
+    area: areaName, title: area.title, bbox: area.bbox, camera: camera(), generation,
     tiles: all.map(([x, y]) => ({ x, y })), attributions: ATTRIBUTIONS,
+    ...(args.detail && all.every(([x, y]) => existsSync(join(outDir, 'render-detail', `${x}_${y}.png`))) ? { detail: { tileSize: detailSize, mpp: 0.1 } } : {}),
   }, null, 2));
 }
 
-main();
+await main();

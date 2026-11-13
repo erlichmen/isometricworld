@@ -63,16 +63,37 @@ export function createApi(options: { store?: WorldStore; osm?: OsmService; searc
         else send(200, await builds.snapshot(area));
         return;
       }
-      if (path === '/api/editor/builds' && req.method === 'POST') {
-        const value = await body(req); shape(value, ['area', 'revision']);
-        send(202, await builds.start(value.area, value.revision)); return;
+      if (['/api/editor/builds', '/api/editor/builds/refresh', '/api/editor/builds/paint', '/api/editor/builds/draft', '/api/editor/builds/test', '/api/editor/builds/tiles', '/api/editor/builds/classify'].includes(path) && req.method === 'POST') {
+        const value = await body(req); shape(value, ['area', 'revision', ...(path.endsWith('/tiles') ? ['tiles'] : [])]);
+        const action = path.split('/').at(-1);
+        send(202, await builds.start(value.area, value.revision, action === 'classify' ? 'classify' : action === 'builds' || action === 'refresh' ? undefined : 'paint', action === 'draft' || action === 'test' || action === 'tiles' ? action : 'final', action === 'refresh', value.tiles)); return;
+      }
+      if (path === '/api/editor/paint-style' && req.method === 'PUT') {
+        const value = await body(req); shape(value, ['area', 'revision', 'instructions', ...(Object.hasOwn(value, 'suggestedCharacter') ? ['suggestedCharacter'] : [])]);
+        send(200, await builds.saveStyle(value.area, value.revision, value.instructions, value.suggestedCharacter)); return;
       }
       const preview = /^\/api\/editor\/builds\/([^/]+)\/preview\.webp$/.exec(path);
+      const selection = /^\/api\/editor\/builds\/([^/]+)\/selection$/.exec(path);
+      if (selection && req.method === 'GET') {
+        if (!BUILD_ID.test(selection[1]) || req.url!.includes('?')) throw new EditorError('Invalid preview URL');
+        send(200, await builds.selectionPreview(selection[1])); return;
+      }
       if (preview && req.method === 'GET') {
         if (!BUILD_ID.test(preview[1]) || req.url!.includes('?')) throw new EditorError('Invalid preview URL');
         const image = await builds.preview(preview[1]);
         res.writeHead(200, { 'Content-Type': 'image/webp', 'Content-Length': image.length, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
         res.end(image); return;
+      }
+      const dzi = /^\/api\/editor\/builds\/([^/]+)\/(?:preview|selection)(?:-v(\d+))?\.dzi$/.exec(path);
+      const tile = /^\/api\/editor\/builds\/([^/]+)\/(?:preview|selection)(?:-v(\d+))?_files\/(\d+)\/(\d+)_(\d+)\.webp$/.exec(path);
+      if ((dzi || tile) && req.method === 'GET') {
+        const match = (dzi || tile)!;
+        if (!BUILD_ID.test(match[1]) || req.url!.includes('?')) throw new EditorError('Invalid preview URL');
+        const version = match[2] === undefined ? undefined : Number(match[2]);
+        const selected = path.includes('/selection');
+        const data = dzi ? await builds.previewDescriptor(match[1], version, selected) : await builds.previewTile(match[1], Number(tile![3]), Number(tile![4]), Number(tile![5]), version, selected);
+        res.writeHead(200, { 'Content-Type': dzi ? 'application/xml; charset=utf-8' : 'image/webp', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        res.end(data); return;
       }
       if (path === '/api/editor/osm' && req.method === 'POST') {
         const value = await body(req); shape(value, ['bbox']);

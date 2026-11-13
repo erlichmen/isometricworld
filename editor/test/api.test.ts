@@ -52,17 +52,29 @@ test('API requires loopback connections/Host, same-origin JSON writes and bounde
 
 test('build routes validate queries and shapes, protect saves, and serve only fixed preview URLs', async () => {
   const id = '12345678-1234-4234-8234-123456789abc';
-  let blocked = false, writes = 0, starts = 0;
+  let blocked = false, writes = 0, starts = 0, paintStarts = 0;
+  let lastStart: { kind?: string; mode?: string } = {};
+  let lastRefresh = false;
+  let lastTiles: unknown;
+  let selectedSource = false;
   const handler = createApi({
     store: { save: async () => { writes++; return {}; } } as unknown as WorldStore,
     builds: {
       snapshot: async (area?: string) => ({ active: null, job: area ? { id, area } : null }),
-      start: async (area: unknown, revision: unknown) => {
+      start: async (area: unknown, revision: unknown, kind?: 'paint' | 'classify', mode?: string, refresh = false, tiles?: unknown) => {
         if (area !== 'sample' || revision !== 'saved') throw new EditorError('Unknown area or stale revision', 409);
-        starts++; return { id, area, status: 'running' };
+        starts++; lastStart = { kind, mode }; lastRefresh = refresh; lastTiles = tiles; if (kind === 'paint') paintStarts++; return { id, area, kind, status: 'running' };
+      },
+      saveStyle: async (area: unknown, revision: unknown, instructions: unknown) => {
+        assert.equal(area, 'sample'); assert.equal(revision, 'saved'); assert.equal(instructions, 'Local stone facades');
+        return { instructions, evidence: [], uncertainties: [] };
       },
       withSaveLock: async (save: () => Promise<unknown>) => { if (blocked) throw new EditorError('Another build is active', 409); return save(); },
       preview: async (value: string) => { assert.equal(value, id); return Buffer.from('image bytes'); },
+      previewDescriptor: async (value: string, _version?: number, selection = false) => { selectedSource = selection; assert.equal(value, id); return '<Image/>'; },
+      previewTile: async (value: string, level: number, column: number, row: number, _version?: number, selection = false) => {
+        selectedSource = selection; assert.equal(value, id); assert.deepEqual([level, column, row], [12, 2, 3]); return Buffer.from('tile bytes');
+      },
     } as unknown as BuildManager,
   });
   async function request(method: string, url: string, value?: unknown, origin = 'http://127.0.0.1:4322') {
@@ -86,6 +98,33 @@ test('build routes validate queries and shapes, protect saves, and serve only fi
   assert.equal(starts, 0);
   assert.equal((await request('POST', '/api/editor/builds', { area: 'sample', revision: 'saved' })).status, 202);
   assert.equal(starts, 1);
+  assert.equal((await request('POST', '/api/editor/builds/paint', { area: 'sample', revision: 'saved', command: 'publish' })).status, 400);
+  assert.equal((await request('POST', '/api/editor/builds/paint', { area: 'sample', revision: 'saved' }, 'https://evil.example')).status, 403);
+  assert.equal((await request('POST', '/api/editor/builds/paint', { area: 'sample', revision: 'old' })).status, 409);
+  assert.equal(paintStarts, 0);
+  assert.equal((await request('POST', '/api/editor/builds/paint', { area: 'sample', revision: 'saved' })).status, 202);
+  assert.equal(paintStarts, 1);
+  for (const action of ['draft', 'test', 'classify']) {
+    assert.equal((await request('POST', `/api/editor/builds/${action}`, { area: 'sample', revision: 'saved', output: '/tmp/escape' })).status, 400);
+    assert.equal((await request('POST', `/api/editor/builds/${action}`, { area: 'sample', revision: 'saved' })).status, 202);
+    assert.deepEqual(lastStart, { kind: action === 'classify' ? 'classify' : 'paint', mode: action === 'classify' ? 'final' : action });
+  }
+  assert.equal((await request('POST', '/api/editor/builds/refresh', { area: 'sample', revision: 'saved', path: '/tmp/private' })).status, 400);
+  assert.equal((await request('POST', '/api/editor/builds/refresh', { area: 'sample', revision: 'saved' }, 'https://evil.example')).status, 403);
+  assert.equal((await request('POST', '/api/editor/builds/refresh', { area: 'sample', revision: 'saved' })).status, 202);
+  assert.deepEqual(lastStart, { kind: undefined, mode: 'final' });
+  assert.equal(lastRefresh, true);
+  assert.equal((await request('POST', '/api/editor/builds/tiles', { area: 'sample', revision: 'saved' })).status, 400);
+  const selected = { area: 'sample', revision: 'saved', tiles: [{ x: -1, y: 2 }] };
+  assert.equal((await request('POST', '/api/editor/builds/tiles', { ...selected, output: '/tmp/private' })).status, 400);
+  assert.equal((await request('POST', '/api/editor/builds/tiles', selected, 'https://evil.example')).status, 403);
+  assert.equal((await request('POST', '/api/editor/builds/tiles', selected)).status, 202);
+  assert.deepEqual(lastStart, { kind: 'paint', mode: 'tiles' });
+  assert.deepEqual(lastTiles, selected.tiles);
+  assert.equal((await request('POST', '/api/editor/builds/paint', selected)).status, 400);
+  assert.equal((await request('PUT', '/api/editor/paint-style', { area: 'sample', revision: 'saved', instructions: 'Local stone facades', path: '/tmp/escape' })).status, 400);
+  assert.equal((await request('PUT', '/api/editor/paint-style', { area: 'sample', revision: 'saved', instructions: 'Local stone facades' }, 'https://evil.example')).status, 403);
+  assert.deepEqual(JSON.parse(String((await request('PUT', '/api/editor/paint-style', { area: 'sample', revision: 'saved', instructions: 'Local stone facades' })).data)), { instructions: 'Local stone facades', evidence: [], uncertainties: [] });
   blocked = true;
   assert.equal((await request('PUT', '/api/editor/world', { world: {}, revision: 'saved' })).status, 409);
   assert.equal(writes, 0);
@@ -93,4 +132,16 @@ test('build routes validate queries and shapes, protect saves, and serve only fi
   assert.equal(image.status, 200); assert.equal(image.headers['Content-Type'], 'image/webp'); assert.deepEqual(image.data, Buffer.from('image bytes'));
   assert.equal((await request('GET', `/api/editor/builds/${id}/preview.webp?path=/tmp/private`)).status, 400);
   assert.equal((await request('GET', '/api/editor/builds/%2e%2e/preview.webp')).status, 400);
+  const descriptor = await request('GET', `/api/editor/builds/${id}/preview.dzi`);
+  assert.equal(descriptor.status, 200); assert.match(String(descriptor.headers['Content-Type']), /application\/xml/);
+  const tile = await request('GET', `/api/editor/builds/${id}/preview_files/12/2_3.webp`);
+  assert.equal(tile.status, 200); assert.deepEqual(tile.data, Buffer.from('tile bytes'));
+  assert.equal((await request('GET', `/api/editor/builds/${id}/preview.dzi?path=/tmp/private`)).status, 400);
+  assert.equal((await request('GET', `/api/editor/builds/${id}/preview_files/12/2_3.webp?path=/tmp/private`)).status, 400);
+  assert.equal((await request('GET', '/api/editor/builds/bad/preview_files/12/2_3.webp')).status, 400);
+  assert.equal((await request('GET', `/api/editor/builds/${id}/selection-v123.dzi`)).status, 200);
+  assert.equal(selectedSource, true);
+  assert.equal((await request('GET', `/api/editor/builds/${id}/selection-v123_files/12/2_3.webp`)).status, 200);
+  assert.equal(selectedSource, true);
+  assert.equal((await request('GET', `/api/editor/builds/${id}/selection-v123.dzi?path=/tmp/private`)).status, 400);
 });

@@ -11,65 +11,30 @@
  *   npm run paint -- tlv-core --near 32.064,34.775 --radius 2   # a patch of windows
  *   npm run paint -- tlv-core -j 3                              # everything, centre first (--center lat,lon)
  */
-import { spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import sharp, { type OverlayOptions } from "sharp";
 import { openArea } from "./areas.ts";
 import { CAMERA, llhToPixel } from "./camera.ts";
 import { DERIVED, PIPELINE, readJson, writeAtomic } from "./paths.ts";
 import { SEA_H, readHeights } from "./heights.ts";
-import { applyRegistration, register } from "./register.ts";
+import { register } from "./register.ts";
+import { codex } from "./paint-codex.ts";
+import { hasDarkPatch, PaintQualityError, writeCheckedPaint } from "./paint-quality.ts";
+import { paintPrompt } from "./paint-prompt.ts";
+import { validatePaintStyle, type PaintStyle } from "./paint-style.ts";
+import { withPaintedSigns } from './paint-signs.ts';
 
 const WIN = 1024, OVERLAP = 128, STRIDE = WIN - OVERLAP, T = CAMERA.tile;
 /** Blend band in the middle of each overlap; outside it a window's own pixels win outright. */
 const FEATHER = 64;
 const STYLE = join(PIPELINE, "style", "reference.png");
 const TREES = join(PIPELINE, "style", "trees.png"); // species sheet (painted once with Codex)
-const SEA = join(PIPELINE, "style", "sea.png");
-/** Minimum edge-map correlation between render and painted window (pilot range 0.58–0.90). */
-const MIN_MATCH = 0.45;
+
 /** Below this share of strong edges in the render (sea, sand, empty lots) the match check is skipped. */
 const MIN_TEXTURE = 0.05;
 
-const PROMPT = `Use your image generation tool. Four images are attached:
-1. input.png: an orthographic aerial render (camera tilted 45° down, no perspective) of a simple 3D model \
-of {title}, Israel, built from map data. ~256 m across. The layout is exact; the colours are flat \
-placeholders (grey = asphalt with lane markings, pale = pavement/plaza, green = grass/park, sand = beach, \
-blue = water, brown dashes = rail, terracotta = bike path) and the window patterns are schematic hints. \
-Tree crowns are colour-coded by species (see image 4): dark green = ficus, light green = tipuana, \
-lilac = jacaranda in bloom, red-orange = flame tree, grey-green = olive, dark teal = Aleppo pine, \
-blue-green tall = eucalyptus, small crown on a thin brown trunk = date palm (shorter) or Washingtonia fan palm (taller).
-2. height.png: the height map from the SAME camera, pixel-aligned with image 1. Black = ground \
-(streets, squares, sea), grey→white = buildings and trees, brighter = taller. Use it to find exact \
-building footprints, edges and heights; open black areas are streets/plazas, not trees.
-3. style.png: the STYLE REFERENCE.
-4. trees.png: what each tree species looks like (Tel Aviv street and park trees), in the same style.
-
-Redraw image 1 as detailed isometric pixel-art-style city illustration in EXACTLY the style of image 3: \
-clean crisp 3D blocks with straight vertical walls, every facade drawn with regular window grids and \
-balconies, flat roofs with rooftop details, saturated but natural colours, realistic varied trees \
-drawn as the species of image 4 seen from above (palms as star-shaped frond crowns with a visible trunk), smooth grey asphalt with lane markings, clean pavements, soft even daylight, light ambient \
-occlusion, no long shadows, no haze, no photographic noise.
-
-Geometry comes ONLY from images 1 and 2 — this is a tracing job:
-- Same orthographic camera, framing and scale: the output overlays image 1 pixel-for-pixel.
-- Every building keeps its exact footprint, position, height and roof outline. Draw believable Tel Aviv \
-materials: white/cream plaster Bauhaus blocks with rounded balconies, stone public buildings, glass towers, \
-real window grids, balconies, shutters, rooftop solar heaters and AC units. Tall towers stay tall. \
-Do not add, remove, merge or move buildings or trees; do not invent trees over open streets.
-- Streets, squares, parks, beach and sea stay exactly where they are; give them real texture \
-(pale grey/cream stone paving — not orange or terracotta —, crosswalks at junctions, grass, sand, water ripples, parked cars along kerbs only, \
-no cars in the driving lanes).
-- Layering is exactly as in image 1: where a road bridge crosses rail tracks, a river or another road, the \
-bridge deck is continuous and on top, and whatever passes underneath is hidden beneath it — never draw \
-rails or lane markings across a bridge deck.
-- Image 3 is only for style. Do not copy its buildings, layout or architecture.
-{continuation}Output: one square 1024x1024 image, no text, no labels, no border, no vignette.
-
-When done, copy the final PNG to {out} and reply only with that path.
-`;
 const CONTINUATION = `- The strip(s) along the {edges} edge(s) of image 1 are ALREADY-PAINTED neighbouring artwork. \
 Reproduce them unchanged and continue the same palette and detail seamlessly into the rest.
 `;
@@ -77,6 +42,8 @@ Reproduce them unchanged and continue the same palette and detail seamlessly int
 const { values: args, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    "style-file": { type: "string" },
+    output: { type: "string" },
     plan: { type: "boolean", default: false },
     window: { type: "string" },
     near: { type: "string" },
@@ -86,19 +53,23 @@ const { values: args, positionals } = parseArgs({
     older: { type: "string" },
     assemble: { type: "boolean", default: false }, // only rebuild every art tile from the windows
     j: { type: "string", default: "3" },
-    center: { type: "string", default: "32.0715,34.7745" }, // lat,lon painted first (Rothschild / Dizengoff / beach)
+    center: { type: "string" }, // lat,lon painted first (defaults to this area's centre)
   },
 });
 const areaName = positionals[0] ?? "tlv-core";
 const base = join(DERIVED, areaName);
+const output = args.output ? resolve(args.output) : base;
+const SEA = args.output ? join(output, "sea.png") : join(PIPELINE, "style", "sea.png");
+let style: PaintStyle | undefined;
+if (args["style-file"]) { const value: unknown = readJson(args["style-file"]); validatePaintStyle(value); style = value; }
 const manifest = readJson(join(base, "manifest.json"));
-const title = openArea(areaName).title;
+const area = openArea(areaName), title = area.title;
 const OLDER = args.older ? new Date(args.older).getTime() : 0;
 const mtime = (f: string) => (existsSync(f) ? statSync(f).mtimeMs : 0);
 /** painted in the current style (with --older, windows painted before the cut-off don't count) */
 const current = (i: number, j: number) => existsSync(winFile(i, j)) && mtime(winFile(i, j)) >= OLDER;
 const tileSet = new Set<string>(manifest.tiles.map((t: any) => `${t.x}_${t.y}`));
-const winDir = join(base, "windows");
+const winDir = join(output, "windows");
 mkdirSync(winDir, { recursive: true });
 
 const renderFile = (tx: number, ty: number) => join(base, "render", `${tx}_${ty}.png`);
@@ -200,17 +171,6 @@ function limitWait(log: string) {
   return backoff * 60_000;
 }
 
-function codex(cwd: string, prompt: string): Promise<void> {
-  return new Promise((resolve) => {
-    const log = openSync(join(cwd, "codex.log"), "w");
-    const p = spawn("codex", ["exec", "--skip-git-repo-check", "-s", "workspace-write", "-C", cwd, "-i", "input.png", "-i", "height.png", "-i", "style.png", "-i", "trees.png", "-"],
-      { stdio: ["pipe", log, log] });
-    const timer = setTimeout(() => p.kill("SIGTERM"), 900_000);
-    p.on("close", () => { clearTimeout(timer); closeSync(log); resolve(); });
-    p.stdin!.end(prompt);
-  });
-}
-
 /** Share of a window's surface at sea level (from the height pass). */
 async function seaFraction(i: number, j: number) {
   let wet = 0, n = 0;
@@ -223,18 +183,6 @@ async function seaFraction(i: number, j: number) {
       if (h <= SEA_H + 0.3) wet++;
     }
   return n ? wet / n : 0;
-}
-
-/** Mean brightness of each cell of an 8×8 grid (catches black bands or patches a mean over the image hides). */
-async function cells(file: string | Buffer) {
-  const d = await sharp(file).removeAlpha().resize(8, 8, { fit: "fill" }).raw().toBuffer();
-  return Array.from({ length: 64 }, (_, k) => (d[k * 3] + d[k * 3 + 1] + d[k * 3 + 2]) / 3);
-}
-
-/** Codex sometimes returns black bands or near-black images: any cell much darker than the render. */
-async function hasDarkPatch(out: string | Buffer, input: string | Buffer) {
-  const [o, n] = [await cells(out), await cells(input)];
-  return o.some((v, k) => v < 40 && v < 0.5 * n[k]);
 }
 
 /** Blue everywhere and not dark (checked per cell). */
@@ -266,20 +214,18 @@ async function paintWindow(i: number, j: number) {
     console.log(`  ${i}_${j}: sea texture`);
     return;
   }
-  const work = join(base, "work", `${i}_${j}`);
+  const work = join(output, "work", `${i}_${j}`);
   mkdirSync(work, { recursive: true });
   const edges = await composeInput(i, j, join(work, "input.png"), join(work, "height.png"));
   copyFileSync(STYLE, join(work, "style.png"));
   copyFileSync(TREES, join(work, "trees.png"));
-  const prompt = PROMPT.replace("{title}", title).replace("{out}", join(work, "out.png"))
-    .replace("{continuation}", edges.length ? CONTINUATION.replace("{edges}", edges.join(" and ")) : "");
+  const prompt = paintPrompt(title, join(work, "out.png"), style, edges.length ? CONTINUATION.replace("{edges}", edges.join(" and ")) : "");
   for (let attempt = 1; attempt <= 3; attempt++) {
     while (Date.now() < resumeAt) await sleep(Math.min(60_000, resumeAt - Date.now()));
     rmSync(join(work, "out.png"), { force: true });
     const t0 = Date.now();
-    await codex(work, prompt);
+    const log = await codex(work, prompt);
     if (!existsSync(join(work, "out.png"))) {
-      const log = readFileSync(join(work, "codex.log"), "utf8").slice(-4000);
       if (LIMIT.test(log)) {
         const wait = limitWait(log);
         resumeAt = Math.max(resumeAt, Date.now() + wait);
@@ -287,22 +233,21 @@ async function paintWindow(i: number, j: number) {
         attempt--; // a limit is not the window's fault: retry without using up an attempt
         continue;
       }
+      console.error(`  ${i}_${j}: Codex produced no image.\n${log}`);
     } else backoff = 0;
     if (existsSync(join(work, "out.png"))) {
       // geometric QA: undo any shift/scale drift; repaint if the output doesn't follow the render
       const r = await register(join(work, "input.png"), join(work, "out.png"));
       writeFileSync(join(work, "qa.json"), JSON.stringify(r));
-      if ((await hasDarkPatch(join(work, "out.png"), join(work, "input.png"))) && attempt < 3) {
-        console.warn(`  ${i}_${j}: black band or patch in the paint, repainting`);
-        continue;
-      }
       const structured = r.texture >= MIN_TEXTURE; // open sea / empty land: correlation is meaningless
-      if (structured && r.score < MIN_MATCH && attempt < 3) {
-        console.warn(`  ${i}_${j}: match ${r.score.toFixed(2)} < ${MIN_MATCH}, repainting`);
+      let warp: boolean;
+      try {
+        warp = await writeCheckedPaint(join(work, "input.png"), join(work, "out.png"), winFile(i, j), r);
+      } catch (error) {
+        if (!(error instanceof PaintQualityError)) throw error;
+        console.warn(`  ${i}_${j}: ${error.message}, repainting`);
         continue;
       }
-      const warp = structured && r.score > r.identity + 0.01;
-      await applyRegistration(join(work, "out.png"), winFile(i, j), warp ? r : { ...r, scale: 1, dx: 0, dy: 0 });
       console.log(`  ${i}_${j}: ${((Date.now() - t0) / 1000).toFixed(0)}s edges=${edges.join("+") || "-"} match=${r.score.toFixed(2)}`
         + (structured ? "" : " (low texture)") + (warp ? ` shift=(${r.dx},${r.dy}) scale=${r.scale.toFixed(2)}` : ""));
       // keep qa.json + codex.log for debugging; the images are ~6 MB per window
@@ -311,6 +256,7 @@ async function paintWindow(i: number, j: number) {
     }
     console.error(`  ${i}_${j}: attempt ${attempt} failed, see ${join(work, "codex.log")}`);
   }
+  throw new Error(`Painting window ${i}_${j} failed after 3 attempts. See ${join(work, "codex.log")}`);
 }
 
 /** Feather-blend painted windows into 1024 art tiles; only tiles fully covered are written. */
@@ -395,7 +341,7 @@ async function assemble(all = false) {
   // 0 → 1 across a FEATHER-wide band centred in the overlap (complementary for neighbours)
   const edge = (k: number) => Math.min(1, Math.max(0, (k + 0.5 - (OVERLAP - FEATHER) / 2) / FEATHER));
   for (let k = 0; k < WIN; k++) ramp[k] = Math.min(edge(k), edge(WIN - 1 - k));
-  mkdirSync(join(base, "paint"), { recursive: true });
+  mkdirSync(join(output, "paint"), { recursive: true });
   let written = 0;
   for (const k of tileSet) {
     const [tx, ty] = k.split("_").map(Number);
@@ -403,9 +349,10 @@ async function assemble(all = false) {
     for (let j = Math.floor((ty * T - WIN) / STRIDE) + 1; j * STRIDE < (ty + 1) * T; j++)
       for (let i = Math.floor((tx * T - WIN) / STRIDE) + 1; i * STRIDE < (tx + 1) * T; i++) covering.push([i, j]);
     if (!covering.every(([i, j]) => existsSync(winFile(i, j)))) continue;
-    const tile = join(base, "paint", `${tx}_${ty}.png`);
+    const tile = join(output, "paint", `${tx}_${ty}.png`);
     // rebuilt when any covering window was repainted since
-    if (existsSync(tile) && !args.force && !all && covering.every(([i, j]) => mtime(winFile(i, j)) <= mtime(tile))) continue;
+    const signs = join(base, 'signs', `${tx}_${ty}.png`);
+    if (existsSync(tile) && !args.force && !all && mtime(signs) <= mtime(tile) && covering.every(([i, j]) => mtime(winFile(i, j)) <= mtime(tile))) continue;
     const acc = new Float32Array(T * T * 3), wsum = new Float32Array(T * T);
     for (const [i, j] of covering) {
       const px = await sharp(winFile(i, j)).resize(WIN, WIN).removeAlpha().raw().toBuffer();
@@ -433,7 +380,7 @@ async function assemble(all = false) {
     }
     const out = Buffer.alloc(T * T * 3);
     for (let d = 0; d < T * T; d++) for (let c = 0; c < 3; c++) out[d * 3 + c] = acc[d * 3 + c] / Math.max(wsum[d], 1e-6);
-    await writeAtomic(sharp(out, { raw: { width: T, height: T, channels: 3 } }).png(), join(base, "paint", `${tx}_${ty}.png`));
+    await writeAtomic((await withPaintedSigns(sharp(out, { raw: { width: T, height: T, channels: 3 } }), signs)).png(), tile);
     written++;
   }
   console.log(`  assembled ${written} art tiles`);
@@ -462,7 +409,8 @@ async function main() {
   if (args.assemble) { await harmoniseSea(); return assemble(true); }
   // centre first: square rings around the city centre. Each ring runs in two passes over its
   // perimeter (even, then odd positions) so every window continues its painted inner/ring neighbours.
-  const [cx, cy] = args.center.split(",").map(Number);
+  const [cx, cy] = args.center ? args.center.split(",").map(Number)
+    : [(area.bbox[0] + area.bbox[2]) / 2, (area.bbox[1] + area.bbox[3]) / 2];
   const [px, py] = llhToPixel(cx, cy, 25);
   const ci = Math.floor(px / STRIDE), cj = Math.floor(py / STRIDE);
   const have = new Set(wins.map(([i, j]) => `${i}_${j}`));
@@ -473,6 +421,11 @@ async function main() {
   // a bad sea texture (or windows painted with black bands) never survives a restart: drop and redo them
   if (existsSync(SEA) && !(await looksLikeSea(SEA))) { console.warn("  sea texture is bad, repainting it"); rmSync(SEA); }
   if (!args.window && !OLDER) await dropDarkWindows(wins);
+  const completed = new Set(wins.filter(([i, j]) => current(i, j)).map(([i, j]) => `${i}_${j}`));
+  const report = (preview = false) => {
+    if (process.connected) process.send?.({ type: "paint-progress", completed: completed.size, total: wins.length, preview }, () => {});
+  };
+  report();
   if (!existsSync(SEA) && !args.window && !OLDER) {
     const open = [];
     for (const [i, j] of windows()) if ((await seaFraction(i, j)) >= 0.995) open.push([i, j]);
@@ -482,6 +435,8 @@ async function main() {
       if (existsSync(winFile(i, j)) && (await looksLikeSea(winFile(i, j)))) {
         copyFileSync(winFile(i, j), SEA);
         console.log(`  sea texture from ${i}_${j}`);
+        if (have.has(`${i}_${j}`)) completed.add(`${i}_${j}`);
+        report();
         break;
       }
       console.warn(`  ${i}_${j}: painted sea doesn't look like sea, trying another window`);
@@ -499,13 +454,19 @@ async function main() {
     }
     for (const pass of [0, 1]) {
       const todo = ring.filter(([i, j], k) => k % 2 === pass && have.has(`${i}_${j}`));
-      await pool(todo, Number(args.j), ([i, j]) => paintWindow(i, j));
+      await pool(todo, Number(args.j), async ([i, j]) => {
+        await paintWindow(i, j);
+        completed.add(`${i}_${j}`);
+        report();
+      });
     }
     await assemble(); // finished tiles become visible ring by ring
+    if (ring.some(([i, j]) => have.has(`${i}_${j}`))) report(true);
   }
   await harmoniseSea(); // then every tile with open water is rebuilt with the harmonised sea
   await assemble(!args.window);
-  writeFileSync(join(base, "paint.json"), JSON.stringify({ updated: new Date().toISOString() }));
+  report(true);
+  writeFileSync(join(output, "paint.json"), JSON.stringify({ updated: new Date().toISOString() }));
 }
 
-main();
+await main();

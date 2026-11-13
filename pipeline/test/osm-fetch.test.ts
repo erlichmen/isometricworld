@@ -8,10 +8,132 @@ import { fetchOsm } from "../src/osm-fetch.ts";
 
 function fixture(t: TestContext) {
   t.mock.method(scheduler, "wait", async () => {});
+  const previousKey = process.env.OVERPASS_CH_API_KEY;
+  delete process.env.OVERPASS_CH_API_KEY;
+  t.after(() => {
+    if (previousKey === undefined) delete process.env.OVERPASS_CH_API_KEY;
+    else process.env.OVERPASS_CH_API_KEY = previousKey;
+  });
   const directory = mkdtempSync(join(tmpdir(), "osm-fetch-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return { directory, file: join(directory, "ground.json") };
 }
+
+test('configured overpass.ch is first for each uncached query and uses header authentication', async t => {
+  const { file } = fixture(t);
+  process.env.OVERPASS_CH_API_KEY = '  test-overpass-key  ';
+  const urls: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    urls.push(String(url));
+    assert.equal(url, 'https://api.overpass.ch/v1/interpreter');
+    assert.equal(new Headers(init.headers).get('X-API-Key'), 'test-overpass-key');
+    assert.equal(init.redirect, 'error');
+    assert.equal(init.method, 'POST');
+    assert.match((init.body as URLSearchParams).get('data')!, /out body geom;/);
+    return Response.json({ elements: [] });
+  });
+  const selector = (box: string) => `way["building"]${box};`;
+  await fetchOsm([0, 0, 0.02, 0.04], selector, file, 'osm');
+  assert.equal(urls.length, 2);
+  delete process.env.OVERPASS_CH_API_KEY;
+  await fetchOsm([0, 0, 0.02, 0.04], selector, file, 'osm');
+  assert.equal(urls.length, 2, 'provider changes preserve cached queries');
+});
+
+test('overpass.ch authentication, quota and server failures fall back without forwarding credentials', async t => {
+  for (const status of [401, 429, 503]) await t.test(`HTTP ${status}`, async t => {
+    const { file } = fixture(t);
+    process.env.OVERPASS_CH_API_KEY = 'test-overpass-key';
+    const hosts: string[] = [];
+    t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+      const host = new URL(String(url)).hostname;
+      hosts.push(host);
+      const key = new Headers(init.headers).get('X-API-Key');
+      assert.equal(key, host === 'api.overpass.ch' ? 'test-overpass-key' : null);
+      return host === 'api.overpass.ch' ? new Response('unavailable', { status }) : Response.json({ elements: [] });
+    });
+    await fetchOsm([0, 0, 0.02, 0.04], box => `way["building"]${box};`, file, 'osm');
+    assert.deepEqual(hosts, ['api.overpass.ch', 'overpass-api.de', 'api.overpass.ch', 'overpass-api.de']);
+  });
+});
+
+test('provider errors redact the key from warnings and final errors', async t => {
+  const { file } = fixture(t);
+  process.env.OVERPASS_CH_API_KEY = 'test-overpass-key';
+  const warnings: string[] = [];
+  t.mock.method(console, 'warn', (message: string) => { warnings.push(message); });
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('Rejected credential test-overpass-key'); });
+  await assert.rejects(fetchOsm([0, 0, 0.01, 0.01], box => `way["building"]${box};`, file, 'osm'), error => {
+    assert.ok(error instanceof Error);
+    assert.doesNotMatch(error.message, /test-overpass-key/);
+    assert.match(error.message, /\[redacted\]/);
+    return true;
+  });
+  assert.ok(warnings.length > 0);
+  assert.doesNotMatch(warnings.join('\n'), /test-overpass-key/);
+});
+
+test('blank API key leaves the existing public provider order unchanged', async t => {
+  const { file } = fixture(t);
+  process.env.OVERPASS_CH_API_KEY = '   ';
+  t.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    assert.equal(url, 'https://overpass-api.de/api/interpreter');
+    assert.equal(new Headers(init.headers).get('X-API-Key'), null);
+    return Response.json({ elements: [] });
+  });
+  await fetchOsm([0, 0, 0.01, 0.01], box => `way["building"]${box};`, file, 'osm');
+});
+
+test('overpass.ch stays below 30 starts per minute across chunks, downloads and failures', async t => {
+  const { directory } = fixture(t);
+  process.env.OVERPASS_CH_API_KEY = 'test-overpass-key';
+  let now = Math.ceil(performance.now()), active = 0, peak = 0;
+  const starts: number[] = [];
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(scheduler, 'wait', async (delay: number) => { now += delay; });
+  t.mock.method(globalThis, 'fetch', async (url: unknown) => {
+    if (new URL(String(url)).hostname !== 'api.overpass.ch') return Response.json({ elements: [] });
+    peak = Math.max(peak, ++active);
+    starts.push(now);
+    await Promise.resolve();
+    active--;
+    return starts.length % 5 === 0 ? new Response('busy', { status: 503 }) : Response.json({ elements: [] });
+  });
+  const selector = (box: string) => `way["building"]${box};`;
+  await Promise.all([
+    fetchOsm([0, 0, 0.02, 0.7], selector, join(directory, 'first', 'osm.json'), 'first'),
+    fetchOsm([0, 0, 0.02, 0.7], selector, join(directory, 'second', 'osm.json'), 'second'),
+  ]);
+  assert.equal(starts.length, 70);
+  assert.equal(peak, 1, 'free-plan requests must not overlap');
+  for (let i = 1; i < starts.length; i++) assert.ok(starts[i] - starts[i - 1] >= 2000);
+  for (const start of starts) assert.ok(starts.filter(time => time >= start && time < start + 60_000).length <= 30);
+  await fetchOsm([0, 0, 0.02, 0.7], selector, join(directory, 'first', 'osm.json'), 'cached');
+  assert.equal(starts.length, 70, 'cached chunks consume no request slots');
+});
+
+test('overpass.ch pacing counts long requests and all retry attempts without delaying public requests', async t => {
+  const { file } = fixture(t);
+  process.env.OVERPASS_CH_API_KEY = 'test-overpass-key';
+  let now = Math.ceil(performance.now()), calls = 0;
+  const starts: number[] = [], waits: number[] = [];
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(scheduler, 'wait', async (delay: number) => { waits.push(delay); now += delay; });
+  t.mock.method(globalThis, 'fetch', async (url: unknown) => {
+    if (new URL(String(url)).hostname !== 'api.overpass.ch') return new Response('busy', { status: 503 });
+    starts.push(now);
+    if (++calls === 1) { now += 3000; throw new Error('connection lost'); }
+    return Response.json({ elements: [] });
+  });
+  await fetchOsm([0, 0, 0.01, 0.01], box => `way["building"]${box};`, file, 'osm');
+  assert.equal(starts.length, 2);
+  assert.ok(starts[1] - starts[0] >= 8000, 'three-second failed request plus existing five-second retry pause');
+  const before = waits.length;
+  delete process.env.OVERPASS_CH_API_KEY;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ elements: [] }));
+  await fetchOsm([0, 0, 0.01, 0.01], box => `node["natural"="tree"]${box};`, file, 'public');
+  assert.equal(waits.length, before, 'public providers do not use the keyed-provider limiter');
+});
 
 test("small sequential queries retain full geometry, deduplicate by type/id and reuse cached parts", async t => {
   const { file } = fixture(t);
@@ -57,6 +179,35 @@ test("gateway failures switch public servers and successful fallback stays prefe
   await fetchOsm([0, 0, 0.02, 0.04], box => `way["highway"]${box};`, file, "roads");
   assert.deepEqual(servers, ["overpass-api.de", "overpass.private.coffee", "overpass.private.coffee"]);
   assert.ok(existsSync(file));
+});
+
+test('explicit refresh bypasses complete cached parts and atomically replaces the dataset', async t => {
+  const { file } = fixture(t);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ elements: [{ type: 'node', id: ++calls }] }));
+  const selector = (box: string) => `node["natural"="tree"]${box};`;
+  await fetchOsm([0, 0, 0.02, 0.04], selector, file, 'trees');
+  const before = readFileSync(file, 'utf8');
+  const fresh = await fetchOsm([0, 0, 0.02, 0.04], selector, file, 'trees', true);
+  assert.equal(calls, 4, 'both patches must be requested again');
+  assert.deepEqual(fresh.elements.map(e => e.id), [3, 4]);
+  assert.notEqual(readFileSync(file, 'utf8'), before);
+  await fetchOsm([0, 0, 0.02, 0.04], selector, file, 'trees');
+  assert.equal(calls, 4, 'ordinary builds reuse the refreshed cache');
+});
+
+test('a failed refresh preserves the last complete dataset', async t => {
+  const { file } = fixture(t);
+  let calls = 0;
+  const selector = (box: string) => `node["natural"="tree"]${box};`;
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ elements: [{ type: 'node', id: ++calls }] }));
+  await fetchOsm([0, 0, 0.02, 0.04], selector, file, 'trees');
+  const before = readFileSync(file, 'utf8');
+  calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => ++calls === 1 ? Response.json({ elements: [{ type: 'node', id: 99 }] }) : new Response('unavailable', { status: 502 }));
+  await assert.rejects(fetchOsm([0, 0, 0.02, 0.04], selector, file, 'trees', true), /download failed/);
+  assert.equal(calls, 7);
+  assert.equal(readFileSync(file, 'utf8'), before);
 });
 
 test("VK Maps handles failures from both other servers and stays preferred for missing chunks", async t => {

@@ -9,19 +9,28 @@ import { isDeepStrictEqual, parseEnv } from 'node:util';
 import type { Area, World } from '../../shared/src/index.ts';
 import { validateWorld } from '../../shared/src/validate.ts';
 import { EditorError, rootPath } from './store.ts';
+import { validatePaintStyle, type PaintStyle } from '../../pipeline/src/paint-style.ts';
+import { previewPyramid, previewDzi, renderPreviewTile, PREVIEW_TILE_SIZE, type PreviewPyramid } from './preview-tiles.ts';
+import { mixedPreview, renderIdentity } from './mixed-preview.ts';
+import { selectedPaintTiles, type PaintTile, type PaintGrid } from '../../shared/src/paint-tiles.ts';
 
-export type BuildStage = 'fetch' | 'ground' | 'scene' | 'render' | 'preview';
+export type PaintMode = 'final' | 'draft' | 'test' | 'tiles';
+export type BuildStage = 'fetch' | 'ground' | 'scene' | 'render' | 'preview' | 'paint' | 'classify';
 export type BuildJob = {
   id: string; area: string; region: string; title: string;
   status: 'running' | 'succeeded' | 'failed' | 'interrupted';
   stage: BuildStage; completedStages: BuildStage[];
   startedAt: string; finishedAt?: string; message?: string;
-  log: string; previewUrl?: string; credits: string[];
+  log: string; previewUrl?: string; previewDziUrl?: string; credits: string[];
+  kind?: 'paint' | 'classify'; mode?: PaintMode; style?: PaintStyle; styleHash?: string;
+  refreshOsm?: boolean;
+  tiles?: PaintTile[]; previewGrid?: PaintGrid;
+  progress?: { completed: number; total: number }; previewVersion?: number;
 };
-export type BuildSnapshot = { active: BuildJob | null; job: BuildJob | null };
+export type BuildSnapshot = { active: BuildJob | null; job: BuildJob | null; style?: PaintStyle | null };
 export const BUILD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const COPERNICUS_CREDIT = 'Copernicus DEM: © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved';
-export type BuildInput = { root: string; revision: string; area: Area; camera: object; chrome: string; loader: string };
+export type BuildInput = { root: string; revision: string; area: Area; camera: object; chrome: string; loader: string; kind?: 'paint' | 'classify'; mode?: PaintMode; refreshOsm?: boolean; tiles?: PaintTile[]; renderKey?: string };
 type Lock = { id: string | null; token: string; pid: number; childPid?: number; groupPid?: number };
 
 export async function atomicJson(path: string, value: unknown) {
@@ -44,7 +53,7 @@ export function buildCamera(world: World, region: string) {
 }
 export async function checkManifest(root: string, name: string, input: Pick<BuildInput, 'area' | 'camera'>, required = false) {
   const directory = join(root, 'data/derived', name);
-  const manifest = await optionalJson<{ area: string; bbox: unknown; camera: unknown; tiles: { x: number; y: number }[]; attributions?: string[] }>(join(directory, 'manifest.json'));
+  const manifest = await optionalJson<{ area: string; bbox: unknown; camera: unknown; tiles: { x: number; y: number }[]; attributions?: string[]; detail?: { tileSize: number; mpp: number } }>(join(directory, 'manifest.json'));
   if (!manifest) {
     const files = await readdir(join(directory, 'render')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     if (required || files.length) throw new EditorError('Render manifest is missing; cached tiles cannot be safely reused.', 409);
@@ -74,8 +83,51 @@ export class BuildManager {
     if (!BUILD_ID.test(id)) throw new EditorError('Invalid build identifier');
     return join(this.directory, 'jobs', id);
   }
+  paintDirectory(job: BuildJob) {
+    if (job.mode && job.mode !== 'final' || !job.styleHash) return join(this.jobDirectory(job.id), 'art');
+    if (!/^[a-f0-9]{64}$/.test(job.styleHash) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(job.area)) throw new EditorError('Invalid painting output');
+    return join(this.root, 'data/derived', job.area, 'paint-styles', job.styleHash);
+  }
   async readJob(id: string) { return readJson<BuildJob>(join(this.jobDirectory(id), 'job.json')); }
   async writeJob(job: BuildJob) { await atomicJson(join(this.jobDirectory(job.id), 'job.json'), job); }
+  private styleKey(input: Pick<BuildInput, 'area' | 'camera'>) {
+    return createHash('sha256').update(JSON.stringify({ area: input.area, camera: input.camera })).digest('hex');
+  }
+  async paintStyle(area: string, input?: Pick<BuildInput, 'area' | 'camera'>): Promise<PaintStyle | null> {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(area) || area.length > 100) throw new EditorError('Invalid area identifier');
+    if (!input) {
+      const { world } = await readBuildWorld(this.root);
+      if (!Object.hasOwn(world.areas, area)) return null;
+      input = { area: world.areas[area], camera: buildCamera(world, world.areas[area].region) };
+    }
+    const saved = await optionalJson<{ sourceKey: string; style: unknown }>(join(this.directory, 'styles', `${area}.json`));
+    if (!saved || saved.sourceKey !== this.styleKey(input)) return null;
+    validatePaintStyle(saved.style);
+    return saved.style;
+  }
+  async writePaintStyle(area: string, input: Pick<BuildInput, 'area' | 'camera'>, style: PaintStyle) {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(area) || area.length > 100) throw new EditorError('Invalid area identifier');
+    validatePaintStyle(style);
+    await mkdir(join(this.directory, 'styles'), { recursive: true });
+    await atomicJson(join(this.directory, 'styles', `${area}.json`), { sourceKey: this.styleKey(input), style });
+  }
+  async saveStyle(area: unknown, revision: unknown, instructions: unknown, suggestedCharacter?: unknown) {
+    if (typeof area !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(area) || area.length > 100) throw new EditorError('Invalid area identifier');
+    if (typeof instructions !== 'string' || !instructions.trim() || instructions.length > 8000) throw new EditorError('Painting instructions must contain 1–8000 characters');
+    if (suggestedCharacter !== undefined && (typeof suggestedCharacter !== 'string' || suggestedCharacter.length > 4000)) throw new EditorError('Suggested local character must be a string of at most 4000 characters');
+    return this.withSaveLock(async () => {
+      const saved = await readBuildWorld(this.root);
+      if (saved.revision !== revision) throw new EditorError('Configuration changed on disk. Reload before saving style.', 409);
+      if (!Object.hasOwn(saved.world.areas, area)) throw new EditorError('Unknown saved area');
+      const input = { area: saved.world.areas[area], camera: buildCamera(saved.world, saved.world.areas[area].region) };
+      await checkManifest(this.root, area, input, true);
+      const prior = await this.paintStyle(area, input);
+      const style: PaintStyle = { ...prior, instructions: instructions.trim(), evidence: prior?.evidence ?? ['Instructions supplied by the user.'], uncertainties: prior?.uncertainties ?? [],
+        ...(suggestedCharacter !== undefined ? { suggestedCharacter: (suggestedCharacter as string).trim() } : {}) };
+      await this.writePaintStyle(area, input, style);
+      return style;
+    });
+  }
   async release(token: string) {
     const lock = await optionalJson<Lock>(this.lockPath);
     if (lock?.token !== token) return;
@@ -158,7 +210,7 @@ export class BuildManager {
         if (candidate.area === area && (!job || candidate.startedAt > job.startedAt)) job = candidate;
       }
     }
-    return { active: await this.publicJob(active), job: await this.publicJob(job) };
+    return { active: await this.publicJob(active), job: await this.publicJob(job), ...(area ? { style: await this.paintStyle(area) } : {}) };
   }
   private async checkRawCache(area: string, input: BuildInput, hasManifest: boolean) {
     if (hasManifest) return;
@@ -175,9 +227,11 @@ export class BuildManager {
       throw new EditorError('Cached raw data has different or unverified bounds/camera. Use a new area identifier.', 409);
     }
   }
-  async start(area: unknown, revision: unknown): Promise<BuildJob> {
+  async start(area: unknown, revision: unknown, kind?: 'paint' | 'classify', mode: PaintMode = 'final', refreshOsm = false, tiles?: unknown): Promise<BuildJob> {
     if (typeof area !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(area) || area.length > 100) throw new EditorError('Invalid area identifier');
     if (typeof revision !== 'string') throw new EditorError('revision must be a string');
+    if (!['final', 'draft', 'test', 'tiles'].includes(mode)) throw new EditorError('Invalid painting mode');
+    if (mode === 'tiles' && kind !== 'paint' || mode !== 'tiles' && tiles !== undefined) throw new EditorError('Tile selection requires selected-tile painting mode');
     const id = randomUUID(), lock = await this.acquire(id);
     let job: BuildJob | undefined;
     try {
@@ -191,18 +245,26 @@ export class BuildManager {
       let chrome: string | undefined = process.env.CHROME_PATH ?? env.CHROME_PATH;
       const candidates = chrome ? [chrome] : ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
       chrome = undefined;
-      for (const candidate of candidates) { try { await access(candidate, constants.X_OK); chrome = candidate; break; } catch { /* Try the next installed browser. */ } }
-      if (!chrome) throw new EditorError('Chrome/Chromium was not found. Set CHROME_PATH before building.');
+      if (!kind) for (const candidate of candidates) { try { await access(candidate, constants.X_OK); chrome = candidate; break; } catch { /* Try the next installed browser. */ } }
+      if (!chrome && !kind) throw new EditorError('Chrome/Chromium was not found. Set CHROME_PATH before building.');
       const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
       await access(fileURLToPath(loader), constants.R_OK);
-      for (const stage of ['fetch', 'ground', 'scene', 'render']) await access(join(this.root, 'pipeline/src', `${stage}.ts`), constants.R_OK);
-      const input: BuildInput = { root: this.root, revision, area: config, camera: buildCamera(saved.world, config.region), chrome, loader };
-      const manifest = await checkManifest(this.root, area, input);
+      const scripts = kind === 'classify' ? ['classify'] : kind === 'paint' ? ['classify', mode === 'final' ? 'paint' : 'paint-preview'] : ['fetch', 'ground', 'scene', 'render'];
+      for (const stage of scripts) await access(join(this.root, 'pipeline/src', `${stage}.ts`), constants.R_OK);
+      const input: BuildInput = { root: this.root, revision, area: config, camera: buildCamera(saved.world, config.region), chrome: chrome ?? '', loader, kind, ...(kind === 'paint' ? { mode } : {}), ...(refreshOsm ? { refreshOsm } : {}) };
+      const manifest = await checkManifest(this.root, area, input, !!kind);
+      if (manifest) input.renderKey = await renderIdentity(this.root, area);
+      if (mode === 'tiles') {
+        try { input.tiles = selectedPaintTiles(tiles, manifest!.tiles); }
+        catch (error) { throw new EditorError((error as Error).message); }
+      }
       await this.checkRawCache(area, input, !!manifest);
-      job = { id, area, region: config.region, title: config.title, status: 'running', stage: 'fetch', completedStages: [], startedAt: new Date().toISOString(), log: '', credits: [...new Set([...region.credits, COPERNICUS_CREDIT])] };
+      job = { id, area, region: config.region, title: config.title, kind, ...(kind === 'paint' ? { mode } : {}), ...(refreshOsm ? { refreshOsm } : {}), status: 'running', stage: kind ? 'classify' : 'fetch', completedStages: [], startedAt: new Date().toISOString(), log: '', credits: [...new Set([...region.credits, COPERNICUS_CREDIT, ...(kind === 'paint' ? ['Painted with AI'] : [])])] };
       const directory = this.jobDirectory(id);
+      if (input.tiles) job.tiles = input.tiles;
       await mkdir(directory);
       await writeFile(join(directory, 'input.json'), JSON.stringify(input, null, 2), { flag: 'wx' });
+      if (input.tiles) await atomicJson(join(directory, 'tiles.json'), input.tiles);
       await this.writeJob(job);
       const log = await open(join(directory, 'output.log'), 'a');
       let child;
@@ -224,7 +286,43 @@ export class BuildManager {
   async preview(id: string): Promise<Buffer> {
     if (!BUILD_ID.test(id)) throw new EditorError('Invalid build identifier');
     const job = await optionalJson<BuildJob>(join(this.jobDirectory(id), 'job.json'));
-    if (job?.status !== 'succeeded') throw new EditorError('A completed preview was not found.', 404);
+    if (!job?.previewUrl) throw new EditorError('A completed preview was not found.', 404);
     return readFile(join(this.jobDirectory(id), 'preview.webp'));
+  }
+  async selectionPreview(id: string) {
+    const job = await this.readJob(id);
+    if (job.previewGrid && job.previewDziUrl) return { grid: job.previewGrid, tileSource: job.previewDziUrl };
+    if (!job.previewUrl) throw new EditorError('Build a raw preview before selecting tiles', 409);
+    const input = await readJson<BuildInput>(join(this.jobDirectory(id), 'input.json'));
+    const manifest = (await checkManifest(this.root, job.area, input, true))!;
+    const { pyramid: p, sourceKey } = await mixedPreview(this, job, input, manifest);
+    const version = Date.now();
+    // Separate snapshots leave a legacy running worker's durable job record untouched.
+    await atomicJson(join(this.jobDirectory(id), `selection-tiles-${version}.json`), p);
+    return { grid: { tiles: p.tiles, minX: p.minX, minY: p.minY, tilePixels: p.tilePixels, sourceKey }, tileSource: `/api/editor/builds/${id}/selection-v${version}.dzi` };
+  }
+  private async previewIndex(id: string, version?: number, selection = false) {
+    const directory = this.jobDirectory(id), job = await optionalJson<BuildJob>(join(directory, 'job.json'));
+    if (!job || !(selection ? job.previewUrl : job.previewDziUrl) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(job.area)) throw new EditorError('A tiled preview was not found.', 404);
+    if (selection && version === undefined || version !== undefined && (!Number.isSafeInteger(version) || version < 1 || !selection && version > (job.previewVersion ?? 0))) throw new EditorError('Invalid preview version');
+    const stored = await optionalJson<PreviewPyramid>(join(directory, selection ? `selection-tiles-${version}.json` : version === undefined ? 'preview-tiles.json' : `preview-tiles-${version}.json`));
+    if (!stored) throw new EditorError('A tiled preview was not found.', 404);
+    return { job, directory, pyramid: previewPyramid(stored.tiles, stored.tilePixels, stored.source, { painted: stored.painted, overview: stored.overview }) };
+  }
+  async previewDescriptor(id: string, version?: number, selection = false) { return previewDzi((await this.previewIndex(id, version, selection)).pyramid); }
+  async previewTile(id: string, level: number, column: number, row: number, version?: number, selection = false) {
+    const { directory, pyramid, job } = await this.previewIndex(id, version, selection);
+    // Validate before constructing a cache path, including requests for already-cached tiles.
+    const scale = 2 ** (pyramid.maxLevel - level);
+    if (![level, column, row].every(Number.isSafeInteger) || level < 0 || level > pyramid.maxLevel || column < 0 || row < 0
+      || column * PREVIEW_TILE_SIZE >= Math.ceil(pyramid.width / scale) || row * PREVIEW_TILE_SIZE >= Math.ceil(pyramid.height / scale)) throw new EditorError('Invalid preview tile');
+    const cache = join(directory, `${selection ? 'selection' : 'preview'}_files_${version ?? job.previewVersion ?? 0}`, String(level)), path = join(cache, `${column}_${row}.webp`);
+    try { return await readFile(path); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const bytes = await renderPreviewTile(join(directory, 'preview-source'), pyramid, level, column, row);
+    await mkdir(cache, { recursive: true });
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try { await writeFile(temporary, bytes, { flag: 'wx' }); await rename(temporary, path); }
+    finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
+    return bytes;
   }
 }

@@ -5,15 +5,17 @@
  * step turns them into textured art.
  */
 
+import { parkingBays } from './parking.ts';
+
 type P2 = [number, number];
-export interface Feature { k: string; r?: P2[][]; l?: P2[]; w?: number; o?: 1; n?: number; y?: number; j?: number[][] }
+export interface Feature { k: string; r?: P2[][]; l?: P2[]; w?: number; o?: 1; n?: number; y?: number; j?: number[][]; markings?: false }
 interface Objects { b: Array<[P2[], number, number, number | null]>; t: Array<[number, number, number, number]> }
 
 const FILL: Record<string, string> = {
   residential: "#dcd5c6", commercial: "#dfdbd2", industrial: "#cfcbc2", campus: "#e1dacb",
   farm: "#c9cd8c", dirt: "#d2b98f", cemetery: "#b2c798",
   park: "#9dcb6c", wood: "#73a851", scrub: "#adbb7b", sand: "#eedbab", pitch: "#6db35a", track: "#c97a5c",
-  playground: "#dccba1", parking: "#bebcb7", paving: "#e6e0d4", water: "#3f95c2", pool: "#5ccbe6",
+  playground: "#dccba1", parking: "#9b9d9f", paving: "#e6e0d4", water: "#3f95c2", pool: "#5ccbe6",
 };
 /** paint order of area kinds: broad landuse first, details on top */
 const AREA_ORDER = ["residential", "commercial", "industrial", "campus", "farm", "dirt", "cemetery", "scrub", "wood",
@@ -53,6 +55,11 @@ export function drawGround(
   // 1. areas
   for (const k of AREA_ORDER) for (const f of of(k)) {
     path(f.r!); ctx.fillStyle = FILL[k]; ctx.fill("evenodd");
+    if (k === 'parking' && f.markings !== false) {
+      ctx.save(); path(f.r!); ctx.clip('evenodd');
+      for (const bay of parkingBays(f.r![0])) stroke(bay, 0.15, 'rgba(255,255,255,0.9)');
+      ctx.restore();
+    }
     if (k === "pitch") { ctx.lineWidth = 0.25; ctx.strokeStyle = "rgba(255,255,255,0.85)"; ctx.stroke(); }
     if (k === "pool") { ctx.lineWidth = 0.6; ctx.strokeStyle = "#e9ecee"; ctx.stroke(); }
     if (k === "water") { ctx.lineWidth = 1; ctx.strokeStyle = "rgba(220,235,240,0.5)"; ctx.stroke(); }
