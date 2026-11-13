@@ -291,8 +291,8 @@ for (let iy = 0; iy < grid.ny; iy++) for (let ix = 0; ix < grid.nx; ix++) {
 writeFileSync(join(out, "height.bin"), Buffer.from(h.buffer));
 writeFileSync(join(out, "meta.json"), JSON.stringify({ ...grid, step: STEP, generation }));
 writeFileSync(join(out, "features.json"), JSON.stringify(features));
-const itemFile = join(RAW, name, 'items.json');
-writeFileSync(join(out, 'items.json'), JSON.stringify(mapItems(existsSync(itemFile) ? readJson(itemFile).elements : [], toEnu, features)));
+const itemFile = join(RAW, name, 'items.json'), osmFile = join(RAW, name, 'osm.json');
+writeFileSync(join(out, 'items.json'), JSON.stringify(mapItems([...(existsSync(itemFile) ? readJson(itemFile).elements : []), ...(existsSync(osmFile) ? readJson(osmFile).elements : [])], toEnu, features)));
 let lo = Infinity, hi = -Infinity;
 for (const v of h) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
 console.log(`  terrain ${grid.nx}×${grid.ny} @ ${STEP} m, up ${lo.toFixed(1)}…${hi.toFixed(1)} m -> ${out}`);

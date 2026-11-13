@@ -32,15 +32,15 @@ export function signTexture(sign: BusinessSign): THREE.CanvasTexture | null {
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(sign.width * 128); canvas.height = Math.round(sign.height * 128);
   const ctx = canvas.getContext('2d')!;
-  let font = canvas.height * 0.74;
+  let font = canvas.height * 0.82;
   ctx.font = `600 ${font}px sans-serif`;
   font *= Math.min(1, (canvas.width - 48) / Math.max(1, ctx.measureText(sign.name).width));
   if (font < 90) return null;
-  ctx.fillStyle = '#e5d6b4'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#38594d'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.strokeStyle = '#80735d'; ctx.lineWidth = 8; ctx.strokeRect(4, 4, canvas.width - 8, canvas.height - 8);
   ctx.font = `600 ${font}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.direction = /^[^\p{L}]*[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(sign.name) ? 'rtl' : 'ltr';
-  ctx.fillStyle = '#38594d'; ctx.fillText(sign.name, canvas.width / 2, canvas.height / 2);
+  ctx.fillStyle = '#fff3d4'; ctx.fillText(sign.name, canvas.width / 2, canvas.height / 2);
   const texture = new THREE.CanvasTexture(canvas); texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
 }

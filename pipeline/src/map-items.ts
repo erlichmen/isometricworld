@@ -34,13 +34,13 @@ function onSegment(p: P2, a: P2, b: P2) {
   return { q, t, length, dx: dx / length, dy: dy / length, distance: Math.hypot(p[0] - q[0], p[1] - q[1]) };
 }
 
-function nearestRoad(p: P2, roads: Road[]) {
+function nearestRoad(p: P2, roads: Road[], outward?: P2) {
   let best: (NonNullable<ReturnType<typeof onSegment>> & { width: number }) | undefined;
   for (const road of roads) {
     if (!['street', 'lane'].includes(road.k) || road.y || !road.l || !road.w) continue;
     for (let i = 1; i < road.l.length; i++) {
       const hit = onSegment(p, road.l[i - 1], road.l[i]);
-      if (hit && hit.distance < 40 && (!best || hit.distance < best.distance)) best = { ...hit, width: road.w };
+      if (hit && (!outward || (hit.q[0] - p[0]) * outward[0] + (hit.q[1] - p[1]) * outward[1] > 0.5) && hit.distance < 40 && (!best || hit.distance < best.distance)) best = { ...hit, width: road.w };
     }
   }
   return best;
@@ -59,7 +59,8 @@ export function mapItems(elements: Element[], project: (lon: number, lat: number
       || t.location === 'underground' || Number(t.layer) < 0 || t.indoor === 'yes' || t.level && Number(t.level) !== 0) continue;
     const stop = t.highway === 'bus_stop' || t.public_transport === 'platform' && t.bus === 'yes';
     const business = [t.shop, t.office, t.craft].some(v => v && !['no', 'vacant', 'disused', 'abandoned'].includes(v))
-      || /^(restaurant|cafe|bar|pub|fast_food|ice_cream|food_court|bank|pharmacy|fuel|car_rental|car_wash|veterinary|dentist|doctors)$/.test(t.amenity ?? '');
+      || /^(restaurant|cafe|bar|pub|fast_food|ice_cream|food_court|bank|pharmacy|fuel|car_rental|car_wash|veterinary|dentist|doctors)$/.test(t.amenity ?? '')
+      || /^(commercial|industrial|retail|warehouse|office)$/.test(t.building ?? '');
     if (!stop && !(business && t.name?.trim())) continue;
     if (stop && t.public_transport === 'stop_position') continue;
     let p: P2;
@@ -92,8 +93,9 @@ export function mapItems(elements: Element[], project: (lon: number, lat: number
 }
 
 /** Match against the complete building set before tile binning, keeping edge tiles identical. */
-export function businessSigns(items: MapItem[], buildings: Array<{ ring: P2[]; h: number }>, roads: Road[]): BusinessSign[] {
+export function businessSigns(items: MapItem[], buildings: Array<{ ring: P2[]; h: number }>, roads: Road[], viewDirection?: readonly number[]): BusinessSign[] {
   const result: BusinessSign[] = [];
+  const occupied = new Map<object, Array<{ edge: number; along: number; width: number; z: number }>>();
   for (const item of items.filter(i => i.kind === 'business').sort((a, b) => a.id.localeCompare(b.id))) {
     const candidates = buildings.flatMap(building => {
       if (building.h < 3.5 || building.ring.length < 3) return [];
@@ -109,19 +111,35 @@ export function businessSigns(items: MapItem[], buildings: Array<{ ring: P2[]; h
       const b = ring[(i + 1) % ring.length], hit = onSegment(item.p, a, b);
       if (!hit || hit.length < 3) return [];
       const nx = (area > 0 ? hit.dy : -hit.dy), ny = (area > 0 ? -hit.dx : hit.dx);
-      const road = nearestRoad(hit.q, roads);
-      if (!road || road.distance > 25 || (road.q[0] - hit.q[0]) * nx + (road.q[1] - hit.q[1]) * ny <= 0.5) return [];
-      return [{ a, hit, nx, ny, distance: road.distance }];
-    }).sort((a, b) => a.distance - b.distance || a.hit.distance - b.hit.distance);
-    if (!faces.length) continue;
-    const { a, hit, nx, ny } = faces[0];
-    // shortcut: schematic ground-floor fascia, not surveyed sign dimensions or entrance positions.
-    const width = Math.min(10, hit.length - 0.8), height = 1.6;
-    const along = Math.max(width / 2 + 0.3, Math.min(hit.length - width / 2 - 0.3, hit.t * hit.length));
-    const p: P2 = [a[0] + hit.dx * along + nx * 0.08, a[1] + hit.dy * along + ny * 0.08];
-    if (result.some(s => Math.hypot(p[0] - s.p[0], p[1] - s.p[1]) < (width + s.width) / 2 + 0.3)) continue;
-    // Local +Y points out of the façade; canvas lettering reads correctly from outside.
-    result.push({ name: item.name!, p, angle: Math.atan2(-nx, ny), width, height, z: 2.7 });
+      const midpoint: P2 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const road = nearestRoad(midpoint, roads, [nx, ny]);
+      if (!road || road.distance > 25) return [];
+      const facing = viewDirection ? -(nx * viewDirection[0] + ny * viewDirection[1]) : 1;
+      if (facing < 0.15) return [];
+      return [{ a, hit, nx, ny, edge: i, facing, distance: road.distance }];
+    }).sort((a, b) => b.facing - a.facing || a.distance - b.distance || a.hit.distance - b.hit.distance || a.edge - b.edge);
+    const building = candidates[0].building;
+    const slots = occupied.get(building) ?? [];
+    placement: for (const { a, hit, nx, ny, edge } of faces) {
+      // shortcut: illustrative fascia dimensions, not surveyed signboards or entrances.
+      const width = Math.min(16, hit.length - 0.8, Math.max(8, [...item.name!].length * 1.25));
+      if (width < [...item.name!].length * 0.55) continue;
+      const height = Math.min(2.8, building.h - 1.7);
+      const low = width / 2 + 0.4, high = hit.length - low;
+      for (let z = building.h - 0.3 - height / 2; z - height / 2 >= 0.29; z -= height + 0.4) {
+        const used = slots.filter(s => s.edge === edge && Math.abs(s.z - z) < height + 0.39);
+        const positions = [low, ...used.map(s => s.along + (s.width + width) / 2 + 0.4)]
+          .filter(v => v >= low && v <= high)
+          .sort((a, b) => a - b);
+        const along = positions.find(v => used.every(s => Math.abs(v - s.along) >= (width + s.width) / 2 + 0.39));
+        if (along === undefined) continue;
+        const p: P2 = [a[0] + hit.dx * along + nx * 0.08, a[1] + hit.dy * along + ny * 0.08];
+        // Local +Y points out of the façade; canvas lettering reads correctly from outside.
+        result.push({ name: item.name!, p, angle: Math.atan2(-nx, ny), width, height, z });
+        slots.push({ edge, along, width, z }); occupied.set(building, slots);
+        break placement;
+      }
+    }
   }
   return result;
 }

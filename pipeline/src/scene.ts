@@ -11,7 +11,7 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { generationCoverage, openArea } from "./areas.ts";
-import { CAMERA, ecefToEnu, enuToPixel, llhToEcef } from "./camera.ts";
+import { axes, CAMERA, ecefToEnu, enuToPixel, llhToEcef } from "./camera.ts";
 import { DERIVED, RAW, readJson } from "./paths.ts";
 import { businessSigns, type BusinessSign, type MapItem } from './map-items.ts';
 
@@ -229,7 +229,7 @@ for (const t of trees) {
 }
 const itemFile = join(DERIVED, name, 'ground', 'items.json');
 if (existsSync(itemFile)) {
-  const signs = businessSigns(readJson<MapItem[]>(itemFile), buildings, readJson(join(DERIVED, name, 'ground', 'features.json')));
+  const signs = businessSigns(readJson<MapItem[]>(itemFile), buildings, readJson(join(DERIVED, name, 'ground', 'features.json')), axes().dir);
   for (const sign of signs) {
     const points = [GROUND_GUESS - 15, GROUND_GUESS + 25 + sign.z + sign.height].map(z => enuToPixel([...sign.p, z]));
     const radius = sign.width / CAMERA.mpp;

@@ -61,6 +61,10 @@ test('browser render shapes exact names, clips them with depth and continues sig
       const [, py] = enuToPixel([x, y, z + 2.7]);
       await sharp(full).extract({ left: 2350, top: Math.round(py * 2.5) - 120, width: 650, height: 260 }).resize(1300, 520, { kernel: 'nearest' }).png().toFile(join(output, 'storefronts.png'));
     }
+    const longName = await page.evaluate(data => window.renderTile(0, 0, data), {
+      ...data, s: [{ ...signs[0], name: 'A business name '.repeat(30) }],
+    });
+    assert.equal(await countAlpha(Buffer.from(longName.signs.split(',')[1], 'base64')), 0, 'excessively long names stay omitted rather than becoming unreadable');
     // Put a tall building between the camera and the same sign; exact lettering must disappear.
     const blocker: [number, number][] = [[x - 30, y - 25], [x + 45, y - 25], [x + 45, y - 1], [x - 30, y - 1]];
     const blocked = await page.evaluate(data => window.renderTile(1, 0, data), { ...data, b: [...data.b, [blocker, 25, 1, null] as [[number, number][], number, number, null]] });

@@ -56,7 +56,7 @@ test('façade matching is deterministic, attached to the correct building, and o
   const business = (id: string, p: [number, number], name = 'Corner Café'): MapItem => ({ kind: 'business', id, p, name });
   const items = [business('a', [0, 3]), business('b', [1, 3]), business('c', [80, 80])];
   const signs = businessSigns(items, [building], roads);
-  assert.equal(signs.length, 1);
+  assert.equal(signs.length, 2);
   assert.equal(signs[0].name, 'Corner Café');
   assert.equal(signs[0].p[1], -0.08);
   assert.ok(Math.abs(signs[0].p[0]) + signs[0].width / 2 < 10);
@@ -64,4 +64,46 @@ test('façade matching is deterministic, attached to the correct building, and o
   assert.deepEqual(businessSigns(items, [building, building], roads), [], 'overlapping buildings are ambiguous');
   assert.deepEqual(businessSigns(items, [{ ...building, h: 2 }], roads), []);
   assert.deepEqual(businessSigns(items, [building], []), []);
+});
+
+
+test('named commercial buildings join the existing item path with duplicate suppression', () => {
+  const building = { type: 'way', id: 8, tags: { building: 'commercial', name: 'פז - yellow' }, geometry: [
+    { lon: 0, lat: 0 }, { lon: 10, lat: 0 }, { lon: 10, lat: 10 }, { lon: 0, lat: 10 }, { lon: 0, lat: 0 },
+  ] };
+  assert.deepEqual(mapItems([building, building], project, roads).map(i => i.name), ['פז - yellow']);
+});
+
+test('visible road-facing walls use free bounded slots and respect small roofs', () => {
+  const building = { ring: [[-10, 0], [10, 0], [10, 15], [-10, 15]] as [number, number][], h: 4 };
+  const items: MapItem[] = [1, 2, 3].map(id => ({ id: String(id), kind: 'business', name: 'Shop', p: [0, 3] }));
+  const signs = businessSigns(items, [building], roads, [0, 1, -1]);
+  assert.equal(signs.length, 2);
+  for (const sign of signs) {
+    assert.ok(Math.abs(sign.p[0]) + sign.width / 2 <= 9.61);
+    assert.ok(sign.z + sign.height / 2 <= building.h - 0.29);
+    assert.ok(sign.z - sign.height / 2 >= 1.39);
+    assert.equal(sign.p[1], -0.08);
+  }
+  for (let i = 1; i < signs.length; i++) for (let j = 0; j < i; j++)
+    assert.ok(Math.abs(signs[i].p[0] - signs[j].p[0]) >= (signs[i].width + signs[j].width) / 2 + 0.39);
+  assert.deepEqual(businessSigns([...items].reverse(), [building], roads, [0, 1, -1]), signs);
+  assert.deepEqual(businessSigns(items, [building], roads, [0, -1, -1]), [], 'back walls cannot face the camera');
+  const narrow = { ring: [[-2, 0], [2, 0], [2, 5], [-2, 5]] as [number, number][], h: 3.5 };
+  const small = businessSigns(items, [narrow], roads, [0, 1, -1]);
+  assert.equal(small.length, 1); assert.ok(small[0].width <= 3.2);
+});
+
+
+test('crowded façades pack separate bounded rows and omit full names that cannot fit a short wall', () => {
+  const building = { ring: [[-5, 0], [5, 0], [5, 10], [-5, 10]] as [number, number][], h: 13 };
+  const items: MapItem[] = [1, 2, 3, 4, 5].map(id => ({ id: String(id), kind: 'business', name: 'Store', p: [0, 3] }));
+  const signs = businessSigns(items, [building], roads, [0, 1, -1]);
+  assert.equal(signs.length, 4);
+  for (let i = 0; i < signs.length; i++) {
+    assert.ok(signs[i].z + signs[i].height / 2 <= 12.71);
+    assert.ok(signs[i].z - signs[i].height / 2 >= 0.29);
+    if (i) assert.ok(signs[i-1].z - signs[i].z >= signs[i].height + 0.39);
+  }
+  assert.deepEqual(businessSigns([{ ...items[0], name: 'An excessively long business name that cannot fit' }], [building], roads), []);
 });
