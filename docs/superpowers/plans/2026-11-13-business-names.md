@@ -45,4 +45,9 @@ Root owns editor/src/preview-tooltip.ts, browser smoke fixtures, current docs an
 
 ## Progress
 
-- User approved both fixes and an isolated real-tile test. Implementation pending.
+- User approved both fixes and an isolated real-tile test.
+- Task 1 complete: contained mapped businesses and primary-source preservation (`9168bed`, `2a5bbed`); API/details tests 12/12 and editor typecheck passed; task review clean.
+- Task 2 complete: camera-visible free wall slots, named commercial buildings and isolated tile helper (`df40570`), plus terrain roof-datum correction (`41317fd`). Pipeline tests 8/8, including Chrome depth/occlusion and humped-terrain regression, and pipeline typecheck passed. Task review and roof fix re-review clean.
+- Task 3 implemented (`d171a7d`): separate plain-text tenant list, deduplication and overflow count; full browser smoke passed. Real preview hover on way311568249 showed Aroma, Super-Pharm, Bank Leumi and Warehouse from cached data.
+- Local artifacts: `data/editor/lettering-tests/comparison.png` (before left, after right), matching crops, transparent signs and visibility report. Eight names have visible sign pixels. Miki Miki remains tooltip-only because its curved footprint has no sufficiently long individual facade. Originals, jobs, manifests and published state were preserved; no AI generation or publication.
+- Final integrated review approved with no important findings (`41317fd` source state); tests were not redundantly rerun. Task 3 complete. Lettering remains a local review candidate; map-wide refresh and old-sign cleanup were not applied.
