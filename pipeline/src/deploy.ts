@@ -1,11 +1,35 @@
 /**
- * Deploy the built site (web/dist) to Cloudflare Workers on the custom domain SITE_DOMAIN (.env).
- * Outward-facing: run only when you mean to update the live site. `npm run deploy` builds first.
+ * Build/deploy the shared viewer Worker; region publication is a separate operation.
  */
 import { spawnSync } from "node:child_process";
+import { createInterface } from "node:readline/promises";
+import { pathToFileURL } from "node:url";
 import { ROOT } from "./paths.ts";
 
-const domain = process.env.SITE_DOMAIN;
-if (!domain) throw new Error("SITE_DOMAIN is not set: add it to .env (see .env.example)");
-const r = spawnSync("npx", ["wrangler", "deploy", "--domain", domain], { cwd: ROOT, stdio: "inherit" });
-process.exit(r.status ?? 1);
+export async function deployWorker(options: {
+  yes: boolean; domain?: string; confirm: () => Promise<boolean>;
+  run: (command: string, args: string[], env?: NodeJS.ProcessEnv) => number;
+}): Promise<number> {
+  if (!options.yes && !await options.confirm()) return 0;
+  const built = options.run('npm', ['run', 'build'], { ...process.env, SHARED_WORKER_BUILD: '1', STATIC_PUBLICATION_DIR: undefined });
+  if (built !== 0) return built;
+  return options.run('npx', ['wrangler', 'deploy', ...(options.domain ? ['--domain', options.domain] : [])]);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2);
+  if (args.some(arg => arg !== '--yes')) throw new Error('Usage: npm run deploy -- [--yes] (publishing a region uses npm run publish)');
+  process.exitCode = await deployWorker({
+    yes: args.includes('--yes'), domain: process.env.SITE_DOMAIN,
+    confirm: async () => {
+      const input = createInterface({ input: process.stdin, output: process.stdout });
+      try { return /^y(?:es)?$/i.test((await input.question('Deploy the shared viewer Worker to Cloudflare? [y/N] ')).trim()); }
+      finally { input.close(); }
+    },
+    run: (command, commandArgs, env = process.env) => {
+      const result = spawnSync(command, commandArgs, { cwd: ROOT, stdio: 'inherit', env });
+      if (result.error) throw result.error;
+      return result.status ?? 1;
+    },
+  });
+}

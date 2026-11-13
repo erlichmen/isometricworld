@@ -1,5 +1,5 @@
 /**
- * The site's Worker. Static pages are served from assets (wrangler.jsonc); only /p/* runs here: a
+ * The site's Worker. Region releases are served from R2; /p/* is a
  * first-party proxy for Pirsch Analytics (https://docs.pirsch.io/advanced/cf-workers), so the script and
  * its requests stay on our domain and the access key stays server-side.
  *
@@ -7,7 +7,9 @@
  * `npx wrangler secret put PIRSCH_ACCESS_KEY`. Without it the proxy accepts requests and drops them.
  */
 
-interface Env { PIRSCH_ACCESS_KEY?: string; ASSETS: { fetch(request: Request): Promise<Response> } }
+import { regionResponse, type RegionBucket } from './regions.ts';
+
+interface Env { PIRSCH_ACCESS_KEY?: string; ASSETS: { fetch(request: Request): Promise<Response> }; TILES: RegionBucket }
 
 const PIRSCH = "https://api.pirsch.io";
 // keep these free of words ad blockers filter (pirsch, analytics, tracker, hit, event, pageview)
@@ -21,7 +23,7 @@ export default {
 		if (path === EVENT && request.method === "POST") return event(request, env);
 		if (path === SESSION && request.method === "POST") return session(request, env);
 		if (path.startsWith("/p/")) return new Response(null, { status: 404 });
-		return env.ASSETS.fetch(request); // anything that reaches the Worker outside /p/* is a page
+		return await regionResponse(request, env.TILES) ?? env.ASSETS.fetch(request);
 	},
 };
 

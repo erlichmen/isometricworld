@@ -1,19 +1,16 @@
-// One Cloudflare Worker for the viewer and every published region.
-// Static publishing overrides assets.directory with the prepared candidate's complete site bundle.
-// Legacy R2 builds use web/dist and load map data separately.
-// worker/index.ts runs only for /p/* (first-party Pirsch Analytics proxy; secret PIRSCH_ACCESS_KEY).
-// Deploy with `npm run deploy -- <publication-id>`; SITE_DOMAIN is optional for static publishing.
+// Shared viewer/analytics Worker; region publications activate independently in R2.
+// Deploy with `npm run deploy`; SITE_DOMAIN is optional.
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "isometricworld",
   "compatibility_date": "2026-11-01",
   "main": "./worker/index.ts",
+  "r2_buckets": [{ "binding": "TILES", "bucket_name": "isometricworldtiles" }],
   "assets": {
     "directory": "./web/dist",
     "binding": "ASSETS",
-    // everything else is served straight from assets, without invoking the Worker
-    "run_worker_first": ["/p/*"],
-    // unknown paths get 404.html, which sends capitalised city links (/Tel-Aviv-Yafo) to /tel-aviv-yafo
+    "run_worker_first": true,
+    // Worker handles page routes; this is only the bundled-asset fallback.
     "not_found_handling": "404-page",
     // /tel-aviv-yafo, not /tel-aviv-yafo/
     "html_handling": "drop-trailing-slash"
