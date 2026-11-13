@@ -38,8 +38,65 @@ async function fixture(t: { after: (fn: () => Promise<void>) => void }) {
   const ring = ([lat, lon]: number[], r = 0.00004) => [[lat-r,lon-r],[lat-r,lon+r],[lat+r,lon+r],[lat+r,lon-r],[lat-r,lon-r]].map(([lat,lon]) => ({lat,lon}));
   const building = { type: 'way', id: 1, tags: { building: 'house', name: 'Mapped house', 'addr:housenumber': '7' }, geometry: ring(roof) };
   const road = { type: 'way', id: 2, tags: { highway: 'residential', name: 'Mapped road' }, geometry: [{lat:ground[0],lon:ground[1]-.001},{lat:ground[0],lon:ground[1]+.001}] };
-  return { root, manager, world, region, save, roof, ground, ring, building, road, manifest, manifestFile, rawFile, heightFile, future };
+  const itemsFile = join(raw, 'items.json');
+  const saveItems = (elements: unknown[]) => writeFile(itemsFile, JSON.stringify({ version: 0.6, osm3s: {}, elements }));
+  const business = (id: number, name: string, center: number[] = roof) => ({ type: 'node', id, lat: center[0], lon: center[1], tags: { shop: 'books', name } });
+  return { root, manager, world, region, save, saveItems, business, itemsFile, roof, ground, ring, building, road, manifest, manifestFile, rawFile, heightFile, future };
 }
+
+test('downloaded tenants remain separate from building name/address, deduplicate IDs and never use nearby shops', async t => {
+  const f = await fixture(t), own = { ...f.building, tags: { ...f.building.tags, shop: 'mall' } };
+  const first = f.business(10, 'ספרים'), second = f.business(11, '<Cafe>');
+  await f.saveItems([own, first, first, second, f.business(12, 'Nearby only', [f.roof[0], f.roof[1] + .00006])]);
+  const source = await f.save([own, first, f.road]);
+  const details = await f.manager.previewDetails(id, -512, -512, source);
+  assert.deepEqual(details?.tags, own.tags);
+  assert.deepEqual(details?.businesses, [
+    { osmType: 'node', osmId: 10, name: 'ספרים' }, { osmType: 'node', osmId: 11, name: '<Cafe>' },
+  ]);
+  const streetSource = await f.save([own, f.road], 19.1);
+  const street = await f.manager.previewDetails(id, -512, -512, streetSource);
+  assert.equal(street?.kind, 'street'); assert.equal(street?.businesses, undefined);
+  await rm(f.itemsFile);
+  const missingItemsSource = await f.save([f.building]);
+  assert.equal((await f.manager.previewDetails(id, -512, -512, missingItemsSource))?.businesses, undefined);
+});
+
+test('business containment respects multipolygon holes and omits ambiguous overlapping footprints', async t => {
+  const f = await fixture(t), hole = [f.roof[0], f.roof[1] - .00006], overlap = [f.roof[0], f.roof[1] + .00008];
+  const building = { type: 'relation', id: 3, tags: { building: 'yes', type: 'multipolygon', name: 'Mall' }, members: [
+    { type: 'way', ref: 30, role: 'outer', geometry: f.ring(f.roof, .0001) },
+    { type: 'way', ref: 31, role: 'inner', geometry: f.ring(hole, .000015) },
+  ] };
+  await f.saveItems([
+    f.business(10, 'Inside'), f.business(11, 'Courtyard', hole), f.business(12, 'Ambiguous', overlap),
+    { type: 'way', id: 13, tags: { shop: 'books', name: 'Way tenant' }, geometry: f.ring([f.roof[0] + .00005, f.roof[1]], .00001) },
+  ]);
+  const source = await f.save([building, { ...f.building, id: 2, geometry: f.ring(overlap, .00003) }]);
+  const details = await f.manager.previewDetails(id, -512, -512, source);
+  assert.equal(details?.osmId, 3);
+  assert.deepEqual(details?.businesses, [
+    { osmType: 'node', osmId: 10, name: 'Inside' }, { osmType: 'way', osmId: 13, name: 'Way tenant' },
+  ]);
+});
+
+test('business cache checks source identities, freshness and invalid data with existing bounds', async t => {
+  const f = await fixture(t), lookup = new PreviewDetailLookup();
+  await f.save([f.building]);
+  const call = () => lookup.lookup(f.root, 'sample', f.region, f.world.regions[f.region], -512, -512, f.future * 1000);
+  assert.equal((await call())?.businesses, undefined);
+  await f.saveItems([f.business(10, 'Original')]);
+  assert.equal((await call())?.businesses?.[0].name, 'Original');
+  await f.saveItems([f.business(10, 'Updated')]);
+  assert.equal((await call())?.businesses?.[0].name, 'Updated');
+  await utimes(f.itemsFile, f.future + 1, f.future + 1);
+  await assert.rejects(call(), { status: 409 });
+  await f.saveItems([f.business(10, 'Current')]);
+  await writeFile(f.itemsFile, '{');
+  await assert.rejects(call(), SyntaxError);
+  await f.saveItems([{ ...f.business(10, 'Invalid'), id: -1.5 }]);
+  await assert.rejects(call(), /invalid element/);
+});
 
 test('height-aware negative/global coordinates pick roof before road; streets are bounded and nearby is explicit', async t => {
   const f = await fixture(t);
