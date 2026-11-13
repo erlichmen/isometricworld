@@ -91,7 +91,12 @@ export class PreviewDetailLookup {
   async lookup(root: string, area: string, region: string, camera: Region, x: number, y: number, renderTime: number): Promise<PreviewDetails | null> {
     const raw = join(root, 'data/raw', area), file = join(root, 'data/derived', area, 'height', `${Math.floor(x / 1024)}_${Math.floor(y / 1024)}.png`);
     const sources = await Promise.all(['osm.json', 'roads.json', 'items.json'].map(name => this.sources(join(raw, name), renderTime)));
-    const features = [...new Map(sources.flatMap(source => source.features).map(item => [`${item.feature.properties.osmType}/${item.feature.properties.osmId}`, item])).values()];
+    const indexed = new Map<string, Indexed>();
+    for (const item of sources.flatMap(source => source.features)) {
+      const id = `${item.feature.properties.osmType}/${item.feature.properties.osmId}`;
+      if (!indexed.has(id)) indexed.set(id, item);
+    }
+    const features = [...indexed.values()];
     if (!features.length) return null;
     let stamp;
     try { stamp = await stat(file); } catch (error) { if (missing(error)) return null; throw error; }

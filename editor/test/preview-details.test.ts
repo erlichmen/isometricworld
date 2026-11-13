@@ -80,6 +80,19 @@ test('business containment respects multipolygon holes and omits ambiguous overl
   ]);
 });
 
+test('optional items preserve the primary OSM building tags and footprint when IDs overlap', async t => {
+  const f = await fixture(t);
+  await f.saveItems([
+    { ...f.building, tags: { building: 'retail', shop: 'mall', name: 'Older label', 'addr:housenumber': '99' }, geometry: f.ring([f.roof[0], f.roof[1] + .001]) },
+    f.business(10, 'Contained by primary footprint'),
+  ]);
+  const source = await f.save([f.building]);
+  const details = await f.manager.previewDetails(id, -512, -512, source);
+  assert.equal(details?.osmId, f.building.id);
+  assert.deepEqual(details?.tags, f.building.tags);
+  assert.deepEqual(details?.businesses, [{ osmType: 'node', osmId: 10, name: 'Contained by primary footprint' }]);
+});
+
 test('business cache checks source identities, freshness and invalid data with existing bounds', async t => {
   const f = await fixture(t), lookup = new PreviewDetailLookup();
   await f.save([f.building]);
