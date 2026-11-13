@@ -47,6 +47,12 @@ async function inventory(base: string) {
   }
   await walk(''); return { integrity, files, bytes };
 }
+async function validateAssets(publication: Archived) {
+  const assets = await inventory(join(publication.directory, 'site'));
+  const integrity = { ...assets.integrity, '../world.json': digest(await readFile(join(publication.directory, 'world.json'))) };
+  if (JSON.stringify(integrity) !== JSON.stringify(publication.integrity) || assets.files !== publication.files || assets.bytes !== publication.bytes) throw new Error('Prepared publication assets changed; prepare again');
+}
+// shortcut: source freshness uses size/mtime; hash sources if external tools preserve both while editing.
 async function sourceRevision(root: string, areas: string[], region: string) {
   const stamps: string[] = [];
   async function walk(file: string) {
@@ -98,8 +104,10 @@ export function createPublicationService(dependencies: { run?: Runner } = {}) {
     let world: World = { regions: {}, cities: {}, areas: {}, defaultCity: '' };
     if (prior) {
       const previous = directory(root, prior);
+      await readPublication(root, prior);
+      await validateAssets(await json<Archived>(join(previous, 'publication.json')));
       world = await json<World>(join(previous, 'world.json'));
-      await cp(join(previous, 'regions'), join(base, 'regions'), { recursive: true });
+      await cp(join(previous, 'site/regions'), join(base, 'regions'), { recursive: true });
     }
     for (const table of ['cities', 'areas'] as const) {
       for (const [name, value] of Object.entries(world[table])) if (value.region === region) delete world[table][name];
@@ -184,9 +192,7 @@ export function createPublicationService(dependencies: { run?: Runner } = {}) {
     if (saved.revision !== publication.revision) throw new Error('Configuration changed after preparation; prepare again');
     if (await sourceRevision(root, Object.keys(saved.world.areas).filter(name => saved.world.areas[name].region === publication.region), publication.region) !== publication.sourceRevision) throw new Error('Render or painting sources changed after preparation; prepare again');
     if (await current(root) !== publication.base) throw new Error('Published release changed after preparation; prepare again');
-    const assets = await inventory(join(publication.directory, 'site'));
-    const integrity = { ...assets.integrity, '../world.json': digest(await readFile(join(publication.directory, 'world.json'))) };
-    if (JSON.stringify(integrity) !== JSON.stringify(publication.integrity) || assets.files !== publication.files || assets.bytes !== publication.bytes) throw new Error('Prepared publication assets changed; prepare again');
+    await validateAssets(publication);
     let env: Record<string, string | undefined> = {};
     try { env = parseEnv(await readFile(join(root, '.env'), 'utf8')); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
     const domain = process.env.SITE_DOMAIN ?? env.SITE_DOMAIN;

@@ -65,19 +65,31 @@ test('prepares complete map-only candidates without hosting, excludes unbuilt ar
   }
   assert.deepEqual(await readdir(join(prepared.directory, 'regions/alpha/tiles')), ['map']);
   const deployed = await service.deployPublication(root, prepared.id); assert.match(deployed.url!, /^https:\/\//); assert.ok(deployed.url!.endsWith('/alpha'));
+  // Prepare and deploy beta through the same real candidate path before replacing alpha.
+  f.world.areas['beta-patch'] = { ...f.world.areas.patch, region: 'beta' };
+  await writeFile(join(root, 'shared/src/world.json'), JSON.stringify(f.world));
+  await cp(f.base, join(root, 'data/derived/beta-patch'), { recursive: true });
+  await writeFile(join(root, 'data/derived/beta-patch/manifest.json'), JSON.stringify({ ...f.manifest, area: 'beta-patch', camera: buildCamera(f.world, 'beta') }));
+  const beta = await service.preparePublication(root, 'beta');
+  await service.deployPublication(root, beta.id);
   const currentPath = join(root, 'data/publications/current.json'), before = await readFile(currentPath, 'utf8');
-  // A separately released region is retained exactly, including camera/config metadata.
-  const previousWorld = JSON.parse(await readFile(join(prepared.directory, 'world.json'), 'utf8'));
-  previousWorld.regions.beta = f.world.regions.beta;
-  await writeFile(join(prepared.directory, 'world.json'), JSON.stringify(previousWorld));
-  await mkdir(join(prepared.directory, 'regions/beta'), { recursive: true });
-  await writeFile(join(prepared.directory, 'regions/beta/retained.txt'), 'released');
+  const betaWorld = await readFile(join(beta.directory, 'world.json'));
+  const betaFile = 'site/regions/beta/tiles/map/8/0/0.avif';
+  const betaBytes = await readFile(join(beta.directory, betaFile));
+  await writeFile(join(beta.directory, 'regions/beta/tiles/map/8/0/0.avif'), 'unsigned staging corruption');
   const next = await service.preparePublication(root, 'alpha');
-  assert.equal(await readFile(join(next.directory, 'site/regions/beta/retained.txt'), 'utf8'), 'released');
+  assert.deepEqual(await readFile(join(next.directory, betaFile)), betaBytes);
   f.fail(); await assert.rejects(service.deployPublication(root, next.id), /mock Wrangler failure/);
-  assert.equal(await readFile(currentPath, 'utf8'), before); assert.equal(f.deploys(), 2);
-  await assert.rejects(service.deployPublication(root, prepared.id), /Published release changed|assets changed/);
+  assert.equal(await readFile(currentPath, 'utf8'), before); assert.equal(f.deploys(), 3);
+  await assert.rejects(service.deployPublication(root, prepared.id), /Published release changed|assets changed|Configuration changed/);
   await assert.rejects(service.readPublication(root, '../escape'), /Invalid publication/);
+  await writeFile(join(beta.directory, 'world.json'), '{}');
+  await assert.rejects(service.preparePublication(root, 'alpha'), /assets changed/);
+  await writeFile(join(beta.directory, 'world.json'), betaWorld);
+  await writeFile(join(beta.directory, betaFile), 'changed inherited tile');
+  await assert.rejects(service.preparePublication(root, 'alpha'), /assets changed/);
+  await rm(join(beta.directory, betaFile));
+  await assert.rejects(service.preparePublication(root, 'alpha'), /assets changed/);
 });
 
 test('publication mixing reuses compatible detailed/draft snapshots, rejects old styles and falls back raw', async t => {
