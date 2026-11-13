@@ -102,3 +102,22 @@ test('lookup caches stay bounded and changed local source identities invalidate 
   const caches = lookup as unknown as { features: Map<string, unknown>; heights: Map<string, unknown> };
   assert.equal(caches.features.size, 4); assert.equal(caches.heights.size, 16);
 });
+
+test('rebuilt raw previews use their new grid source while paint inputs and displayed grids must still match', async t => {
+  const f = await fixture(t), source = await f.save([f.building]);
+  const directory = f.manager.jobDirectory(id), inputFile = join(directory, 'input.json');
+  const input = JSON.parse(await readFile(inputFile, 'utf8'));
+  input.renderKey = 'a'.repeat(64);
+  await writeFile(inputFile, JSON.stringify(input));
+  const job = { id, area: 'sample', region: f.region, previewGrid: { tiles: f.manifest.tiles, minX: -1, minY: -1, tilePixels: 1024, sourceKey: source } };
+  await writeFile(join(directory, 'job.json'), JSON.stringify(job));
+  assert.equal((await f.manager.previewDetails(id, -512, -512, source))?.osmId, 1, 'raw rebuild input describes the pre-build render');
+  for (const kind of ['paint', 'classify']) {
+    await writeFile(join(directory, 'job.json'), JSON.stringify({ ...job, kind }));
+    await assert.rejects(f.manager.previewDetails(id, -512, -512, source), { status: 409 });
+  }
+  await writeFile(join(directory, 'job.json'), JSON.stringify({ ...job, previewGrid: { ...job.previewGrid, sourceKey: 'b'.repeat(64) } }));
+  await assert.rejects(f.manager.previewDetails(id, -512, -512, source), { status: 409 });
+  await writeFile(join(directory, 'job.json'), JSON.stringify({ id, area: 'sample', region: f.region }));
+  assert.equal((await f.manager.previewDetails(id, -512, -512, source))?.osmId, 1, 'legacy selection snapshots may supply a current render key without a persisted job grid');
+});

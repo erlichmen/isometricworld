@@ -302,7 +302,9 @@ export class BuildManager {
     const manifest = (await checkManifest(this.root, job.area, input, true))!;
     const coverage = await optionalJson<unknown>(join(this.root, 'data/raw', job.area, 'coverage.json'));
     if (coverage && !isDeepStrictEqual(coverage, manifest.generation)) throw new EditorError('Downloaded source coverage changed. Rebuild the preview.', 409);
-    if (sourceKey !== await renderIdentity(this.root, job.area) || input.renderKey && input.renderKey !== sourceKey) throw new EditorError('Preview source changed. Reload the preview.', 409);
+    if (sourceKey !== await renderIdentity(this.root, job.area)
+      || job.kind && input.renderKey && input.renderKey !== sourceKey
+      || job.previewGrid?.sourceKey && job.previewGrid.sourceKey !== sourceKey) throw new EditorError('Preview source changed. Reload the preview.', 409);
     previewPyramid(manifest.tiles, 1024, 'render');
     if (!manifest.tiles.some(t => t.x === Math.floor(x / 1024) && t.y === Math.floor(y / 1024))) return null;
     const renderTime = (await stat(join(this.root, 'data/derived', job.area, 'manifest.json'))).mtimeMs;
