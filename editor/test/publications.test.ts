@@ -136,3 +136,20 @@ test('R2 preview maps versioned viewer/map URLs and root pages without exposing 
   for (const path of [`/releases/${id}/publication.json`, `/releases/${id}/sources/secret`, '/releases/00000000-0000-4000-8000-000000000000/site/_astro/app.js']) assert.equal((await fetch(origin + path)).status, 404);
   assert.equal((await fetch(origin + `/releases/${id}/site/_astro/app.js`, { method: 'HEAD' })).status, 200);
 });
+
+test('R2 preview rejects a symlinked regions root before and after server startup', async t => {
+  const root = await fixture(t), candidate = join(root, 'release'), site = join(candidate, 'site'), regions = join(candidate, 'regions'), external = join(root, 'external');
+  await mkdir(site, { recursive: true }); await mkdir(external);
+  await writeFile(join(candidate, 'publication.json'), JSON.stringify({ format: 'r2-region-v1', id }));
+  await writeFile(join(external, 'sentinel.txt'), 'external secret');
+  await symlink(external, regions);
+  const { server, origin } = await startPublicationPreview(site); t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
+  const url = origin + `/releases/${id}/regions/sentinel.txt`;
+  assert.equal((await fetch(url)).status, 404, 'preexisting symlink root must not expose external files');
+  await rm(regions); await mkdir(regions); await writeFile(join(regions, 'sentinel.txt'), 'candidate asset');
+  assert.equal(await (await fetch(url)).text(), 'candidate asset');
+  await rm(regions, { recursive: true }); await symlink(external, regions);
+  const swapped = await fetch(url);
+  assert.equal(swapped.status, 404, 'root swapped after startup must not become trusted');
+  assert.doesNotMatch(await swapped.text(), /external secret/);
+});

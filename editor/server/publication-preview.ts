@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { dirname, extname, join, sep } from 'node:path';
 
 const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.avif': 'image/avif', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
@@ -23,7 +23,11 @@ export async function startPublicationPreview(site: string): Promise<{ server: S
       if (release && pathname.startsWith(release)) {
         const asset = pathname.slice(release.length);
         if (asset.startsWith('site/')) relative = asset.slice(5);
-        else if (asset.startsWith('regions/')) { base = await realpath(join(candidate, 'regions')); relative = asset.slice(8); }
+        else if (asset.startsWith('regions/')) {
+          base = join(candidate, 'regions');
+          if ((await lstat(base)).isSymbolicLink() || await realpath(base) !== base) throw new Error('Outside preview');
+          relative = asset.slice(8);
+        }
         else throw new Error('Invalid release asset');
       } else if (release && pathname.startsWith('/releases/')) throw new Error('Unknown release');
       let path: string;
