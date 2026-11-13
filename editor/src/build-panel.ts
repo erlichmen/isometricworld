@@ -167,7 +167,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
       get("render-preview-error").hidden = true;
     } catch {
       if (url) URL.revokeObjectURL(url);
-      if (generation === imageGeneration) get("render-preview-error").hidden = false;
+      if (generation === imageGeneration) { imageSourceKey = undefined; get("render-preview-error").hidden = false; }
     } finally {
       if (generation === imageGeneration) { imageVersion = version; imageLoading = false; update(); }
     }

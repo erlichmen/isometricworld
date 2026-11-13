@@ -27,7 +27,7 @@ export function setupPreviewTooltip(viewer: OpenSeadragon.Viewer, element: HTMLE
     hide();
     const context = current(), item = viewer.world.getItemAt(0);
     if (!context || !item || !/^[a-f0-9]{64}$/i.test(context.grid.sourceKey)) return;
-    const point = item.viewportToImageCoordinates(viewer.viewport.pointFromPixel(new OpenSeadragon.Point(x, y)));
+    const point = item.viewportToImageCoordinates(viewer.viewport.pointFromPixel(new OpenSeadragon.Point(x, y), true));
     if (!Number.isFinite(point.x) || !Number.isFinite(point.y) || !paintTileAt(context.grid, point.x, point.y)) return;
     const source = key(context), requestGeneration = generation;
     timer = window.setTimeout(async () => {
@@ -71,7 +71,7 @@ export function setupPreviewTooltip(viewer: OpenSeadragon.Viewer, element: HTMLE
   element.addEventListener('focus', focus);
   const hideEvents = ['pointerleave', 'pointerdown', 'wheel', 'blur', 'keydown'] as const;
   for (const event of hideEvents) element.addEventListener(event, hide);
-  const viewerEvents = ['animation-start', 'zoom', 'pan', 'open', 'open-failed'] as const;
+  const viewerEvents = ['animation-start', 'animation', 'viewport-change', 'zoom', 'pan', 'open', 'open-failed'] as const;
   for (const event of viewerEvents) viewer.addHandler(event, hide);
   return { refresh, hide, destroy() {
     hide();

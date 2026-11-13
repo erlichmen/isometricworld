@@ -44,6 +44,7 @@ try {
   let failedEventRequests = 1;
   let holdBuildEvents = false;
   let rejectLegacySelection = true;
+  let failPreviewReplacement = false;
   const eventClients = new Map<ServerResponse, string | null>();
   const buildEvent = (area: string | null) => `event: build-state\ndata: ${JSON.stringify({ active: activeBuild, job: latestBuilds.get(area ?? "") ?? null, style: styles.get(area ?? '') ?? null })}\n\n`;
   const pushBuildUpdates = () => { for (const [response, area] of eventClients) response.write(buildEvent(area)); };
@@ -102,13 +103,14 @@ try {
     if (url.pathname.endsWith("/preview.webp")) { previewRequests++; await route.fulfill({ contentType: "image/webp", body: previewImage }); return; }
     if (/\/preview(?:-v\d+)?\.dzi$/.test(url.pathname)) {
       previewRequests++;
-      const pixels = url.pathname.endsWith('/preview-v2.dzi') ? 1024 : 2560;
+      if (failPreviewReplacement) { await route.fulfill({ status: 503, body: 'Fixture preview failure' }); return; }
+      const pixels = /\/preview-v[23]\.dzi$/.test(url.pathname) ? 1024 : 2560;
       await route.fulfill({ contentType: 'application/xml', body: `<Image xmlns="http://schemas.microsoft.com/deepzoom/2008" TileSize="512" Overlap="0" Format="webp"><Size Width="${pixels * 2}" Height="${pixels}"/></Image>` }); return;
     }
     const tile = /\/preview(?:-v\d+)?_files\/(\d+)\/(\d+)_(\d+)\.webp$/.exec(url.pathname);
     if (tile) {
       previewTileRequests++;
-      const pixels = url.pathname.includes('/preview-v2_files/') ? 1024 : 2560;
+      const pixels = /\/preview-v[23]_files\//.test(url.pathname) ? 1024 : 2560;
       const scale = 2 ** (Math.ceil(Math.log2(pixels * 2)) - Number(tile[1]));
       const width = Math.min(512, Math.ceil(pixels * 2 / scale) - Number(tile[2]) * 512), height = Math.min(512, Math.ceil(pixels / scale) - Number(tile[3]) * 512);
       await route.fulfill({ contentType: 'image/webp', body: await sharp({ create: { width, height, channels: 3, background: '#8b9b7e' } }).webp().toBuffer() }); return;
@@ -448,16 +450,16 @@ try {
   assert.ok(previewRequests > 0);
   assert.match(await page.locator("#render-preview-credits").textContent() ?? "", /provided under COPERNICUS by the European Union and ESA; all rights reserved/);
   const tooltip = page.getByRole('tooltip');
-  async function hoverArtwork(fraction = .25) {
+  async function hoverArtwork(fraction = .25, vertical = .5) {
     const box = (await page.locator('#render-preview').boundingBox())!;
-    const point = await page.evaluate(async fraction => {
+    const point = await page.evaluate(async ({ fraction, vertical }) => {
       const source = performance.getEntriesByType('resource').map(entry => entry.name).find(name => /\/openseadragon[^/]*\.js/.test(name))!;
       const osd = (await import(source)).default;
       const viewer = osd.getViewer(document.getElementById('render-preview'));
       const item = viewer.world.getItemAt(0), size = item.getContentSize();
-      const point = viewer.viewport.pixelFromPoint(item.imageToViewportCoordinates(size.x * fraction, size.y / 2), true);
+      const point = viewer.viewport.pixelFromPoint(item.imageToViewportCoordinates(size.x * fraction, size.y * vertical), true);
       return { x: point.x, y: point.y };
-    }, fraction);
+    }, { fraction, vertical });
     await page.mouse.move(box.x + point.x, box.y + point.y);
     return box;
   }
@@ -480,6 +482,29 @@ try {
   assert.deepEqual([...requestPoint.searchParams.keys()].sort(), ['source', 'x', 'y']);
   const shownBox = (await tooltip.boundingBox())!;
   assert.ok(shownBox.x >= detailBox.x && shownBox.x + shownBox.width <= detailBox.x + detailBox.width);
+  const beforeAnimation = detailRequests.length;
+  await page.evaluate(async () => {
+    const source = performance.getEntriesByType('resource').map(entry => entry.name).find(name => /\/openseadragon[^/]*\.js/.test(name))!;
+    const osd = (await import(source)).default;
+    const viewer = osd.getViewer(document.getElementById('render-preview'));
+    (window as any).__previewAnimationDone = false;
+    viewer.addOnceHandler('animation-finish', () => { (window as any).__previewAnimationDone = true; });
+    viewer.viewport.zoomSpring.animationTime = 1;
+    viewer.viewport.centerSpringX.animationTime = 1;
+    viewer.viewport.centerSpringY.animationTime = 1;
+    viewer.viewport.zoomBy(1.5);
+    viewer.viewport.panBy(new osd.Point(.03, .02));
+  });
+  await page.waitForTimeout(70); await hoverArtwork(.3);
+  await page.waitForTimeout(350);
+  assert.equal(await page.evaluate(() => (window as any).__previewAnimationDone), false, 'fixture must still animate after the hover debounce');
+  assert.equal(detailRequests.length, beforeAnimation, 'ongoing zoom/pan frames cancel hover requests');
+  assert.equal(await tooltip.isHidden(), true, 'details stay hidden while the image moves');
+  await page.waitForFunction(() => (window as any).__previewAnimationDone === true);
+  await hoverArtwork(.31); await tooltip.waitFor();
+  assert.ok(detailRequests.length > beforeAnimation, 'inspection resumes after the viewport settles');
+  await page.getByRole('button', { name: 'Fit preview', exact: true }).click();
+  await page.waitForTimeout(1200);
   detailMode = 'street'; await hoverArtwork(.26); await page.getByText('Nearby street', { exact: false }).waitFor();
   assert.match(await tooltip.textContent() ?? '', /Nearby street\nNearby Road/);
   detailMode = 'null'; await hoverArtwork(.27); await page.waitForTimeout(350); assert.equal(await tooltip.isHidden(), true);
@@ -609,10 +634,27 @@ try {
   const selectedViewport = await viewport();
   selectedJob.status = 'succeeded'; selectedJob.progress = {completed:1,total:1}; selectedJob.previewVersion = 2;
   selectedJob.previewGrid = { ...selectedJob.previewGrid!, tilePixels: 1024 };
+  failPreviewReplacement = true;
   selectedJob.previewDziUrl = `/api/editor/builds/${selectedJob.id}/preview-v2.dzi`; activeBuild = null; pushBuildUpdates();
+  await page.locator('#render-preview-error').waitFor();
+  const requestsAfterFailedReplacement = detailRequests.length, previewsAfterFailure = previewRequests;
+  await hoverArtwork(.15, .25); await page.waitForTimeout(350);
+  assert.equal(await tooltip.isHidden(), true, 'old image must not use a new grid after replacement fails');
+  assert.equal(detailRequests.length, requestsAfterFailedReplacement, 'failed replacement disables inspection');
+  assert.equal(previewRequests, previewsAfterFailure, 'failed replacement must not start a retry loop');
+  const retainedWidth = await page.evaluate(async () => {
+    const source = performance.getEntriesByType('resource').map(entry => entry.name).find(name => /\/openseadragon[^/]*\.js/.test(name))!;
+    const osd = (await import(source)).default;
+    return osd.getViewer(document.getElementById('render-preview')).world.getItemAt(0).getContentSize().x;
+  });
+  assert.equal(retainedWidth, 5120, 'failure preserves the previously displayed image');
+  failPreviewReplacement = false; selectedJob.previewVersion = 3;
+  selectedJob.previewDziUrl = `/api/editor/builds/${selectedJob.id}/preview-v3.dzi`; pushBuildUpdates();
+  await page.locator('#render-preview-error').waitFor({ state: 'hidden' });
   await page.waitForFunction(() => !(document.querySelector('#paint-preview') as HTMLButtonElement).disabled);
   await page.waitForTimeout(500);
-  assert.deepEqual(await viewport(), selectedViewport, 'versioned mixed tile updates preserve pan and zoom');
+  const updatedViewport = await viewport();
+  for (const key of ['zoom', 'x', 'y'] as const) assert.ok(Math.abs(updatedViewport[key] - selectedViewport[key]) < 1e-12, 'versioned mixed tile updates preserve pan and zoom');
   assert.match(await page.locator('#render-preview-label').textContent() ?? '', /SELECTED TILES/);
   await hoverArtwork(.25); await tooltip.waitFor();
   assert.ok(Math.abs(Number(detailRequests.at(-1)!.searchParams.get('x')) + 512) < 6, '1024px mixed preview uses the same global art coordinates');
