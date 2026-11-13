@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { mapItems, businessSigns, itemSelectors, type MapItem } from '../src/map-items.ts';
+import { mapItems, businessSigns, signElevation, itemSelectors, type MapItem } from '../src/map-items.ts';
 import { buildBusStops } from '../page/map-items.ts';
 
 const project = (lon: number, lat: number): [number, number] => [lon, lat];
@@ -106,4 +106,22 @@ test('crowded façades pack separate bounded rows and omit full names that canno
     if (i) assert.ok(signs[i-1].z - signs[i].z >= signs[i].height + 0.39);
   }
   assert.deepEqual(businessSigns([{ ...items[0], name: 'An excessively long business name that cannot fit' }], [building], roads), []);
+});
+
+
+test('world sign bounds share the rendered roof datum on humped terrain', () => {
+  const building = { ring: [[-10, 0], [10, 0], [10, 15], [-10, 15]] as [number, number][], h: 10 };
+  const items: MapItem[] = [1, 2, 3].map(id => ({ id: String(id), kind: 'business', name: 'Shop', p: [0, 3] }));
+  const signs = businessSigns(items, [building], roads, [0, 1, -1]);
+  const ground = (x: number) => 2 * Math.max(0, 1 - Math.abs(x) / 10);
+  const grid = { x0: -10, y0: -10, step: 10 };
+  const roof = Math.max(...building.ring.map(([x, y]) => ground(x))) + building.h;
+  for (const sign of signs) {
+    const z = signElevation(sign, ground, grid);
+    if (z === null) continue;
+    assert.ok(z + sign.height / 2 <= roof - 0.29, 'top never rises above actual vertex-based roof');
+    for (let x = -10; x <= 10; x += 0.1) assert.ok(z - sign.height / 2 >= ground(x) + 0.29);
+  }
+  assert.equal(signElevation(signs[0], ground, grid), signs[0].z);
+  assert.equal(signElevation({ ...signs[0], z: 1 }, ground, grid), null, 'terrain intersecting a lower row omits the board');
 });

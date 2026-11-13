@@ -383,7 +383,7 @@ async function renderTile(tx: number, ty: number, data?: TileObjects) {
   placeCamera(tx, ty);
   buildObjects(data ?? { b: [], t: [] });
   disposeSigns(signs);
-  const builtSigns = buildBusinessSigns(data?.s ?? [], ground);
+  const builtSigns = buildBusinessSigns(data?.s ?? [], ground, meta);
   while (builtSigns.children.length) signs.add(builtSigns.children[0]);
   buildGround(tx, ty, data);
   renderer.setRenderTarget(null);

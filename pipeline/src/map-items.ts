@@ -1,6 +1,6 @@
 type P2 = [number, number];
 export type MapItem = { kind: 'bus-stop' | 'business'; id: string; p: P2; name?: string; shelter?: boolean; angle?: number };
-export type BusinessSign = { name: string; p: P2; angle: number; width: number; height: number; z: number };
+export type BusinessSign = { name: string; p: P2; angle: number; width: number; height: number; z: number; roofRing?: P2[] };
 type Road = { k: string; l?: P2[]; w?: number; y?: number };
 type Element = {
   type: string; id: number; lat?: number; lon?: number; tags?: Record<string, string>;
@@ -135,11 +135,26 @@ export function businessSigns(items: MapItem[], buildings: Array<{ ring: P2[]; h
         if (along === undefined) continue;
         const p: P2 = [a[0] + hit.dx * along + nx * 0.08, a[1] + hit.dy * along + ny * 0.08];
         // Local +Y points out of the façade; canvas lettering reads correctly from outside.
-        result.push({ name: item.name!, p, angle: Math.atan2(-nx, ny), width, height, z });
+        result.push({ name: item.name!, p, angle: Math.atan2(-nx, ny), width, height, z, roofRing: ring });
         slots.push({ edge, along, width, z }); occupied.set(building, slots);
         break placement;
       }
     }
   }
   return result;
+}
+
+/** Use the renderer's roof datum; grid-corner maxima conservatively bound terrain under the whole board. */
+export function signElevation(sign: BusinessSign, ground: (x: number, y: number) => number,
+  grid: { x0: number; y0: number; step: number }): number | null {
+  if (!sign.roofRing) return ground(...sign.p) + sign.z; // legacy placements
+  const z = Math.max(...sign.roofRing.map(p => ground(...p))) + sign.z;
+  const dx = Math.cos(sign.angle) * sign.width / 2, dy = Math.sin(sign.angle) * sign.width / 2;
+  const x0 = Math.floor((sign.p[0] - Math.abs(dx) - grid.x0) / grid.step);
+  const x1 = Math.ceil((sign.p[0] + Math.abs(dx) - grid.x0) / grid.step);
+  const y0 = Math.floor((sign.p[1] - Math.abs(dy) - grid.y0) / grid.step);
+  const y1 = Math.ceil((sign.p[1] + Math.abs(dy) - grid.y0) / grid.step);
+  for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++)
+    if (z - sign.height / 2 < ground(grid.x0 + x * grid.step, grid.y0 + y * grid.step) + 0.29) return null;
+  return z;
 }

@@ -18,8 +18,8 @@ test('browser render shapes exact names, clips them with depth and continues sig
   const y = c.pos[1] + c.dir[1] * t + right[1] * 128;
   const ring: [number, number][] = [[x - 12, y], [x + 28, y], [x + 28, y + 15], [x - 12, y + 15]];
   const signs: BusinessSign[] = [
-    { name: 'Café & Co.', p: [x, y - 0.08], angle: Math.PI, width: 10, height: 1.6, z: 2.7 },
-    { name: 'לחם טוב', p: [x + 15, y - 0.08], angle: Math.PI, width: 10, height: 1.6, z: 2.7 },
+    { name: 'Café & Co.', p: [x, y - 0.08], angle: Math.PI, width: 10, height: 1.6, z: 2.7, roofRing: ring },
+    { name: 'לחם טוב', p: [x + 15, y - 0.08], angle: Math.PI, width: 10, height: 1.6, z: 2.7, roofRing: ring },
   ];
   const bundle = await build({ entryPoints: [join(PIPELINE, 'page/renderer.ts')], bundle: true, format: 'esm', write: false, logLevel: 'silent' });
   const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: [...CHROME_ARGS, '--enable-unsafe-swiftshader'] });

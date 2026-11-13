@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { BusinessSign, MapItem } from '../src/map-items.ts';
+import { signElevation, type BusinessSign, type MapItem } from '../src/map-items.ts';
 
 export function buildBusStops(items: MapItem[], ground: (x: number, y: number) => number) {
   const group = new THREE.Group();
@@ -45,16 +45,19 @@ export function signTexture(sign: BusinessSign): THREE.CanvasTexture | null {
   return texture;
 }
 
-export function buildBusinessSigns(signs: BusinessSign[], ground: (x: number, y: number) => number) {
+export function buildBusinessSigns(signs: BusinessSign[], ground: (x: number, y: number) => number,
+  grid: { x0: number; y0: number; step: number }) {
   const group = new THREE.Group();
   for (const sign of signs) {
+    const z = signElevation(sign, ground, grid);
+    if (z === null) continue;
     const texture = signTexture(sign);
     if (!texture) continue;
     // Plane local +Z becomes local +Y, facing out from the wall, with text upright in world Z.
     const geometry = new THREE.PlaneGeometry(sign.width, sign.height).rotateY(Math.PI).rotateX(Math.PI / 2);
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: texture }));
     mesh.rotation.z = sign.angle;
-    mesh.position.set(...sign.p, ground(...sign.p) + sign.z);
+    mesh.position.set(...sign.p, z);
     group.add(mesh);
   }
   return group;
