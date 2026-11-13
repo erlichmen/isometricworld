@@ -50,6 +50,9 @@ appear only when present in the downloaded tags; nearby streets are labelled exp
 are displayed and no external geocoding or OSM requests are made. Empty pixels, unmatched features and
 older previews without matching source geometry have no tooltip. The tooltip hides while dragging or
 zooming and does not intercept tile selection. This feature is local to the editor artwork preview.
+Businesses from the downloaded POI file are listed separately when they map unambiguously inside the
+hovered building. Tenant names do not replace the building's own name, and nearby shops are not assigned
+to a building by proximity alone.
 
 Use **Refresh OSM data** beside the build button to download buildings/trees, roads and ground features from OpenStreetMap again, bypassing both complete files and cached Overpass patches. It then rebuilds terrain, scene and the raw preview. The normal build continues reusing downloaded data. Refresh uses the same saved-area checks, global job lock and live stage/log updates; failed jobs offer **Retry OSM refresh**. Each complete dataset is replaced atomically only after all its patches succeed, so an upstream failure leaves that dataset's previous complete file intact. Existing municipal/terrain downloads, paintings and published state are retained. Re-analyze local style and create a new draft when you want painting to reflect the refreshed data. This does not clear the separate one-hour OSM feature-inspector cache.
 

@@ -25,11 +25,11 @@ businesses?: Array<{ osmType: 'node'|'way'|'relation'; osmId: number; name: stri
 
 Only return this for building hits and from unambiguous containment in that building's footprint. Exclude that building's own OSM record and duplicate IDs. Respect polygon holes; a POI assigned to overlapping footprints must be omitted. Existing kind/tags/id contracts unchanged. Root renders a separate `Mapped businesses:` list as text, showing up to6 names and an exact remaining count.
 
-### Task1: Downloaded business lookup
+### Task 1: Downloaded business lookup
 
 Ownership editor/server/preview-details.ts and editor/test/preview-details.test.ts only. Consume existing items.json and osm.json/roads.json caches. Reuse mapItems extraction or another existing pure helper without editing pipeline files owned by Task2. Preserve source freshness checks and cache bounds; missing items.json is normal. No writes/network. Add POI containment/holes/overlap/dedupe/no-file tests, run focused API/details tests and editor typecheck, commit owned files and report.
 
-### Task2: Readable façade lettering and real test tile
+### Task 2: Readable façade lettering and real test tile
 
 Ownership pipeline/src/map-items.ts, pipeline/page/map-items.ts, related pipeline tests, and a narrowly scoped test-render helper if needed. May edit ground.ts/scene.ts only where required to consume already downloaded named commercial-building tags; coordinate public signatures with root. Do not edit editor code.
 
@@ -39,7 +39,7 @@ Ownership pipeline/src/map-items.ts, pipeline/page/map-items.ts, related pipelin
 - Produce actual Kohav Yair93,-23 before/after/signs PNGs under data/editor/lettering-tests. Use cached scene/terrain/features/items, reconstruct complete building set from cached scene bins if required, and render via existing renderer bundled in an isolated local browser. Preserve old render/height/manifest/jobs/artwork. Composite new signs onto a COPY of current painted snapshot with withPaintedSigns. Report exactly which names are visible/omitted and why. No AI generation.
 - Commit owned source/tests only and write report with artifact paths/results.
 
-### Task3: Tooltip/integration/review
+### Task 3: Tooltip/integration/review
 
 Root owns editor/src/preview-tooltip.ts, browser smoke fixtures, current docs and this progress ledger. Render businesses as separate plain-text lines; retain cancellation/selection behavior and no coordinates. Add browser test for multiple names/HTML escaping/dedupe display. Verify real POIs on hovered buildings in93,-23, inspect local lettering comparison and run appropriate types/tests. Review task diffs and integrated result, fix important findings, then present the local test for user review.
 

@@ -48,6 +48,11 @@ export function setupPreviewTooltip(viewer: OpenSeadragon.Viewer, element: HTMLE
         if (tags.name || detail.kind === 'street' && tags.ref) lines.push(tags.name || tags.ref);
         const address = tags['addr:full'] || [tags['addr:housenumber'], tags['addr:street'], tags['addr:place'], tags['addr:city'], tags['addr:postcode']].filter(Boolean).join(' ');
         if (address) lines.push(`Address: ${address}`);
+        const businesses = [...new Set((detail.businesses ?? []).map(business => business.name).filter(name => name && name !== tags.name))];
+        if (businesses.length) {
+          lines.push('Mapped businesses:', ...businesses.slice(0, 6).map(name => `• ${name}`));
+          if (businesses.length > 6) lines.push(`+ ${businesses.length - 6} more`);
+        }
         const type = detail.kind === 'building' ? tags.building : tags.highway;
         if (type) lines.push(`Type: ${type}`);
         if (tags['building:levels']) lines.push(`Levels: ${tags['building:levels']}`);

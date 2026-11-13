@@ -89,7 +89,8 @@ try {
       try {
         await route.fulfill({ status: mode === 'stale' ? 409 : 200, json: mode === 'null' ? null : mode === 'stale' ? { error: 'Stale render' } : mode === 'street' ? {
           kind: 'street', osmType: 'way', osmId: 43, nearby: true, tags: { name: 'Nearby Road', highway: 'residential' },
-        } : { kind: 'building', osmType: 'way', osmId: 42, tags: { name: '<img src=x onerror=alert(1)>', building: 'detached', 'addr:street': 'Example Street', 'addr:housenumber': '7', 'building:levels': '2', height: '8 m' } } });
+        } : { kind: 'building', osmType: 'way', osmId: 42, tags: { name: '<img src=x onerror=alert(1)>', building: 'detached', 'addr:street': 'Example Street', 'addr:housenumber': '7', 'building:levels': '2', height: '8 m' },
+          businesses: ['Aroma', 'Super-Pharm', "<b>McDonald's</b>", 'Bank Leumi', 'Warehouse', 'Books', 'Butcher', 'Aroma'].map((name, i) => ({ osmType: 'node', osmId: 100 + i, name })) } });
       } catch { /* An aborted hover request may already have closed its route. */ }
       return;
     }
@@ -472,6 +473,10 @@ try {
   assert.match(await tooltip.textContent() ?? '', /Address: 7 Example Street/);
   assert.match(await tooltip.textContent() ?? '', /Levels: 2\nHeight: 8 m\nOSM way 42/);
   assert.match(await tooltip.textContent() ?? '', /<img src=x onerror=alert\(1\)>/);
+  assert.match(await tooltip.textContent() ?? '', /Mapped businesses:\n• Aroma\n• Super-Pharm\n• <b>McDonald's<\/b>/);
+  assert.equal((await tooltip.textContent() ?? '').match(/^• Aroma$/gm)?.length, 1, 'duplicate business names appear once');
+  assert.match(await tooltip.textContent() ?? '', /\+ 1 more/);
+  assert.equal(await tooltip.locator('b').count(), 0, 'business names are also plain text');
   assert.equal(await tooltip.locator('img').count(), 0, 'OSM text must not be interpreted as HTML');
   assert.doesNotMatch(await tooltip.textContent() ?? '', /latitude|longitude|coordinates|32\.064|34\.775/i);
   assert.equal(await page.locator('#render-preview').getAttribute('aria-describedby'), 'render-preview-help render-preview-tooltip');
