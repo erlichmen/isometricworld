@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import worker from '../index.ts';
 import type { RegionBucket } from '../regions.ts';
 import { isPublicRouteSlug, parseRegionAlias, parseRegionPointer, publicReleaseKey } from '../../shared/src/release-protocol.ts';
@@ -140,4 +144,20 @@ test('shared Worker deployment requires confirmation and a successful build', as
   calls.length = 0;
   assert.equal(await deployWorker({ yes: false, confirm: async () => true, run: (command, args) => { calls.push([command, args]); return 1; } }), 1);
   assert.deepEqual(calls, [['npm', ['run', 'build']]]);
+});
+
+test('deployment npm script forwards --yes to its command', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'worker-deploy-argv-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const actual = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+  // Exercise npm's real argument parsing with a harmless argv probe instead of the deployment program.
+  const deploy = actual.scripts.deploy.replace('tsx src/deploy.ts', 'node src/argv.mjs');
+  assert.notEqual(deploy, actual.scripts.deploy);
+  await mkdir(join(root, 'pipeline/src'), { recursive: true });
+  await writeFile(join(root, 'package.json'), JSON.stringify({ private: true, workspaces: ['pipeline'], scripts: { deploy } }));
+  await writeFile(join(root, 'pipeline/package.json'), JSON.stringify({ name: 'pipeline', private: true }));
+  await writeFile(join(root, 'pipeline/src/argv.mjs'), 'console.log("FORWARDED:" + JSON.stringify(process.argv.slice(2)))');
+  const result = spawnSync('npm', ['run', 'deploy', '--', '--yes'], { cwd: root, encoding: 'utf8', env: { ...process.env, npm_config_offline: 'true' } });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /FORWARDED:\["--yes"\]/);
 });

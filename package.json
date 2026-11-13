@@ -24,7 +24,7 @@
     "build": "npm -w web run build",
     "typecheck": "npm -w pipeline run typecheck && npm -w web run astro -- check",
     "publish": "npm -w pipeline run publish --",
-    "deploy": "npm -w pipeline exec tsx src/deploy.ts"
+    "deploy": "npm -w pipeline exec -- tsx src/deploy.ts"
   },
   "allowScripts": {
     "esbuild@0.28.2": true
