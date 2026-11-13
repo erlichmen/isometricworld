@@ -90,6 +90,14 @@ export function createApi(options: { store?: WorldStore; osm?: OsmService; searc
       }
       const preview = /^\/api\/editor\/builds\/([^/]+)\/preview\.webp$/.exec(path);
       const selection = /^\/api\/editor\/builds\/([^/]+)\/selection$/.exec(path);
+      const details = /^\/api\/editor\/builds\/([^/]+)\/details$/.exec(path);
+      if (details && req.method === 'GET') {
+        const query = new URL(req.url!, origin).searchParams;
+        if (!BUILD_ID.test(details[1]) || [...query.keys()].some(key => !['x', 'y', 'source'].includes(key)) || !['x', 'y', 'source'].every(key => query.getAll(key).length === 1)) throw new EditorError('Invalid preview details query');
+        const x = query.get('x')!, y = query.get('y')!, source = query.get('source')!;
+        if (![x, y].every(v => /^-?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(v) && Number.isFinite(Number(v)) && Math.abs(Number(v)) <= 1024 * 10000000) || !/^[a-f0-9]{64}$/.test(source)) throw new EditorError('Invalid preview details query');
+        send(200, await builds.previewDetails(details[1], Number(x), Number(y), source)); return;
+      }
       if (selection && req.method === 'GET') {
         if (!BUILD_ID.test(selection[1]) || req.url!.includes('?')) throw new EditorError('Invalid preview URL');
         send(200, await builds.selectionPreview(selection[1])); return;

@@ -146,3 +146,29 @@ test('build routes validate queries and shapes, protect saves, and serve only fi
   assert.equal(selectedSource, true);
   assert.equal((await request('GET', `/api/editor/builds/${id}/selection-v123.dzi?path=/tmp/private`)).status, 400);
 });
+
+
+test('preview details endpoint accepts only exact finite source-bound GET queries', async () => {
+  const id = '12345678-1234-4234-8234-123456789abc', source = 'a'.repeat(64);
+  let calls = 0;
+  const handler = createApi({ builds: { previewDetails: async (job: string, x: number, y: number, key: string) => {
+    calls++; assert.equal(job, id); assert.equal(x, -512.25); assert.equal(y, 10); assert.equal(key, source);
+    if (calls === 2) throw new EditorError('Stale source', 409);
+    return null;
+  } } as unknown as BuildManager });
+  async function request(query: string, job = id, method = 'GET', origin = 'http://127.0.0.1:4322') {
+    const req = Object.assign(Readable.from([]), { method, url: `/api/editor/builds/${job}/details?${query}`, headers: { host: '127.0.0.1:4322', origin }, socket: { localPort: 4322, remoteAddress: '127.0.0.1' } }) as unknown as IncomingMessage;
+    let status = 0, data = '', headers: Record<string, unknown> = {};
+    const res = { writeHead: (code: number, h: Record<string, unknown>) => { status = code; headers = h; }, end: (value: string) => { data = value; } } as unknown as ServerResponse;
+    await handler(req, res, () => {}); return { status, data, headers };
+  }
+  const valid = `x=-512.25&y=10&source=${source}`;
+  for (const query of [`x=0&source=${source}`, `${valid}&extra=1`, `${valid}&x=0`, `${valid}&y=0`, `${valid}&source=${source}`, `x=NaN&y=10&source=${source}`, `x=Infinity&y=10&source=${source}`, `x=1e999&y=10&source=${source}`, `x=&y=10&source=${source}`, `x=0x10&y=10&source=${source}`, 'x=0&y=0&source=bad']) assert.equal((await request(query)).status, 400);
+  assert.equal((await request(valid, 'bad')).status, 400);
+  assert.equal((await request(valid, id, 'POST')).status, 404);
+  assert.equal((await request(valid, id, 'GET', 'https://evil.example')).status, 403);
+  assert.equal(calls, 0);
+  const response = await request(valid);
+  assert.equal(response.status, 200); assert.equal(response.data, 'null'); assert.equal(response.headers['Cache-Control'], 'no-store');
+  assert.equal((await request(valid)).status, 409);
+});

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { access, mkdir, open, readFile, readdir, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { access, mkdir, open, readFile, readdir, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -12,6 +12,7 @@ import { EditorError, rootPath } from './store.ts';
 import { validatePaintStyle, type PaintStyle } from '../../pipeline/src/paint-style.ts';
 import { previewPyramid, previewDzi, renderPreviewTile, PREVIEW_TILE_SIZE, type PreviewPyramid } from './preview-tiles.ts';
 import { mixedPreview, renderIdentity } from './mixed-preview.ts';
+import { PreviewDetailLookup, type PreviewDetails } from './preview-details.ts';
 import { selectedPaintTiles, type PaintTile, type PaintGrid } from '../../shared/src/paint-tiles.ts';
 
 export type PaintMode = 'final' | 'draft' | 'test' | 'tiles';
@@ -53,7 +54,7 @@ export function buildCamera(world: World, region: string) {
 }
 export async function checkManifest(root: string, name: string, input: Pick<BuildInput, 'area' | 'camera'>, required = false) {
   const directory = join(root, 'data/derived', name);
-  const manifest = await optionalJson<{ area: string; bbox: unknown; camera: unknown; tiles: { x: number; y: number }[]; attributions?: string[]; detail?: { tileSize: number; mpp: number } }>(join(directory, 'manifest.json'));
+  const manifest = await optionalJson<{ area: string; bbox: unknown; camera: unknown; generation?: unknown; tiles: { x: number; y: number }[]; attributions?: string[]; detail?: { tileSize: number; mpp: number } }>(join(directory, 'manifest.json'));
   if (!manifest) {
     const files = await readdir(join(directory, 'render')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     if (required || files.length) throw new EditorError('Render manifest is missing; cached tiles cannot be safely reused.', 409);
@@ -74,6 +75,7 @@ export function buildGroupAlive(pid: number | undefined) {
 }
 
 export class BuildManager {
+  private details = new PreviewDetailLookup();
   readonly directory: string;
   readonly lockPath: string;
   constructor(readonly root = rootPath) {
@@ -289,6 +291,24 @@ export class BuildManager {
     const job = await optionalJson<BuildJob>(join(this.jobDirectory(id), 'job.json'));
     if (!job?.previewUrl) throw new EditorError('A completed preview was not found.', 404);
     return readFile(join(this.jobDirectory(id), 'preview.webp'));
+  }
+  async previewDetails(id: string, x: number, y: number, sourceKey: string): Promise<PreviewDetails | null> {
+    if (!BUILD_ID.test(id) || ![x, y].every(v => Number.isFinite(v) && Math.abs(v) <= 1024 * 10000000) || !/^[a-f0-9]{64}$/.test(sourceKey)) throw new EditorError('Invalid preview details request');
+    const job = await this.readJob(id);
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(job.area) || job.area.length > 100) throw new EditorError('Invalid saved area');
+    const input = await readJson<BuildInput>(join(this.jobDirectory(id), 'input.json'));
+    const { world } = await readBuildWorld(this.root), area = world.areas[job.area];
+    if (!area || job.region !== area.region || !isDeepStrictEqual(area.bbox, input.area.bbox) || area.region !== input.area.region || !isDeepStrictEqual(buildCamera(world, area.region), input.camera)) throw new EditorError('Preview geometry changed. Reload the preview.', 409);
+    const manifest = (await checkManifest(this.root, job.area, input, true))!;
+    const coverage = await optionalJson<unknown>(join(this.root, 'data/raw', job.area, 'coverage.json'));
+    if (coverage && !isDeepStrictEqual(coverage, manifest.generation)) throw new EditorError('Downloaded source coverage changed. Rebuild the preview.', 409);
+    if (sourceKey !== await renderIdentity(this.root, job.area) || input.renderKey && input.renderKey !== sourceKey) throw new EditorError('Preview source changed. Reload the preview.', 409);
+    previewPyramid(manifest.tiles, 1024, 'render');
+    if (!manifest.tiles.some(t => t.x === Math.floor(x / 1024) && t.y === Math.floor(y / 1024))) return null;
+    const renderTime = (await stat(join(this.root, 'data/derived', job.area, 'manifest.json'))).mtimeMs;
+    const details = await this.details.lookup(this.root, job.area, area.region, world.regions[area.region], x, y, renderTime);
+    if (sourceKey !== await renderIdentity(this.root, job.area)) throw new EditorError('Preview source changed. Reload the preview.', 409);
+    return details;
   }
   async selectionPreview(id: string) {
     const job = await this.readJob(id);
