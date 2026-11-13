@@ -102,23 +102,28 @@ and raw renders in remaining gaps. Unbuilt areas are listed as excluded. Existin
 be fixed before preparation can succeed. Publishing does not start image generation.
 
 Preparation builds the actual public viewer locally and reports coverage, files and bytes. Open
-**Preview publication** to inspect that immutable candidate, then explicitly press **Publish** to deploy.
-Progress and logs survive page reloads; interrupted jobs can be retried. Configuration saves and other
-pipeline jobs use the same lock while preparation or deployment runs. If configuration or source
-selection changes after preparation, prepare again before publishing.
+**Preview publication** to inspect that immutable candidate, then explicitly press **Publish** to
+upload this region to R2. Progress and logs survive reloads. Configuration saves and other pipeline
+jobs use the same local lock while preparation or publishing runs. If configuration or source selection
+changes after preparation, prepare again.
 
-One Cloudflare Worker serves all regions at paths such as `/israel-center`, with named city aliases
-such as `/tel-aviv-yafo`. Publishing one region preserves other regions' previously published versions.
-Only the mixed map layer is exported: AVIF tiles, without the separate raw toggle or duplicate WebP
-pyramid. The 20,000-file Free allowance applies to the whole site; assets over 25 MiB are rejected.
+One shared Cloudflare Worker serves region paths such as `/israel-center` and city aliases such as
+`/tel-aviv-yafo`. Each region has its own immutable release and activation pointer. Publishing even a
+new region makes its URL usable without redeploying the viewer; other regions are not included in
+its upload. Only the mixed AVIF map layer is exported, without the raw toggle or duplicate WebP pyramid.
+Static asset-count/per-file limits no longer apply to map publications.
 
-Cloudflare authentication is needed only for deployment (`npx wrangler login` or a Workers deployment
-API token). An optional `SITE_DOMAIN` sets a custom domain; otherwise the public URL uses `workers.dev`.
-No R2 bucket or `TILES_ORIGIN` is required. The editor/API remain local and are never deployed.
+Deploy the shared Worker once with its private `TILES` binding to R2 bucket `isometricworldtiles`.
+Use `CLOUDFLARE_ACCOUNT_ID` and Wrangler login or an R2-capable Cloudflare API token. `SITE_DOMAIN` is
+optional; local preparation and preview require no credentials or `TILES_ORIGIN`. Publishing is
+separate from `npm run deploy`, which updates shared Worker code. The editor/API are never deployed.
 
-Candidates and the last successful deployment pointer live in `data/publications/`; back this up with
-your artwork. Failed operations preserve previous releases and source files. Existing R2 data is not
-automatically migrated. OSM uploads remain outside the editor.
+Candidates and per-region successful-publication records live in `data/publications/`; back this up
+with the artwork. Uploads are verified before switching the selected region's pointer. Failures retain
+old active releases and the candidate for retry. No existing static archive, painting or legacy
+published state is deleted or automatically migrated. Old releases are not automatically cleaned up.
+The local lock does not coordinate publishers running on different machines; use one publishing
+checkout at a time. OSM uploads remain outside the editor.
 
 ## Paint selected tiles
 

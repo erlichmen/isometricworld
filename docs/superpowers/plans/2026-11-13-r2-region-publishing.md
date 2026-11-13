@@ -47,4 +47,7 @@
 
 ## Progress
 
-- User approved R2 and fully independent new-region URLs. Design/spec self-reviewed; tasks pending.
+- User approved R2 and fully independent new-region URLs. Design/spec self-reviewed.
+- Task 1 implemented (`181addb`, `8153849`): eight fake-R2 tests, Worker/shared typechecks passed; task review pending.
+- Root editor summary/browser fixture implemented; editor typecheck and complete browser smoke passed. Docs updated for private binding and independent release flow.
+- Cloudflare account check: account ID unset; Wrangler saved login expired. No live uploads/deployments attempted; local work can proceed without credentials.

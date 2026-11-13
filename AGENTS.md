@@ -27,14 +27,17 @@ Hand-painted isometric city maps from open data. Read `README.md` (pipeline, lay
 ## Concepts
 
 - **Region** (`regions` in `shared/src/world.json`, exported as `REGIONS`): one flat map. One camera in a local East-North-Up frame
-  at `origin`, one tile pyramid on R2 under `regions/<region>/` (see Hosting). Accurate for cities within ~150 km of
+  at `origin`, one tile pyramid per immutable R2 release (see Hosting). Accurate for cities within ~150 km of
   the origin, which share the map and can be scrolled between.
 - **City** (`cities` in `shared/src/world.json`, exported as `CITIES`): a named view into a region. `/<city-slug>` opens the region centred
   on it. Slugs are lowercase, ASCII, hyphenated (`tel-aviv-yafo`); capitalised links redirect (404 page).
-- **Hosting** (`pipeline/src/hosting.ts`, README "Hosting"): tiles and region data live only on R2
-  (`isometricworldtiles`, `regions/<region>/` under `TILES_ORIGIN` from `.env`), never in git or
-  `web/public`. `export` writes changed files to the cache `data/web/regions/<region>/`, `npm run dev` shows
-  the cache over production, `publish` uploads and empties the cache.
+- **Hosting** (`pipeline/src/publication.ts`, README "Hosting"): one shared Worker reads private R2
+  (`isometricworldtiles`, binding `TILES`). Prepare snapshots only the selected region's mixed art,
+  exports its tiles/data and builds its viewer. Publish uploads `releases/<id>/{site,regions}/`, checks
+  uploads and switches `regions/<region>/current.json` last. Region/city URLs work without redeploying
+  the Worker. `npm run deploy` is only for the initial rollout or shared Worker updates. Local archives
+  and per-region success records live in `data/publications/`; never delete paintings or legacy
+  `data/web-state/`. The older export/cache/public-origin path remains separate under `--legacy-r2`.
 - **Area** (`areas` in `shared/src/world.json`, exported as `AREAS`): a bbox the pipeline fetches, renders and paints. Belongs
   to one region; CLIs call `openArea(name)`, which switches the camera to that region.
 
@@ -106,11 +109,11 @@ npm run ground -- <area>
 npm run scene -- <area>
 npm run render -- <area> -j 2
 npm run paint -- <area> --center <lat>,<lon>  # slow (Codex); paint the test patch first and review it
-npm run export -- <all areas of the region>   # changed tiles into data/web (cache)
-npm run dev                                    # check the cache over production (http://localhost:<port>/)
+npm run publish -- <region> --prepare-only    # snapshot mixed art and build a local region preview
+npm run editor                                 # open Preview publication for the prepared region
 npm run og -- <city-slug>                      # social card web/public/og/<city-slug>.jpg from the tiles (commit it)
 npm run publish -- <region>                    # only with the user's go-ahead
-npm run deploy                                 # after every publish: pages bake in world.json's file names + preview
+npm run deploy                                 # initial Worker rollout or Worker code updates only
 ```
 
 ### 6. Check

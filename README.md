@@ -28,8 +28,8 @@ Needs Node 24+, Chromium (or Chrome: set `CHROME_PATH`), and for the optional st
 ```sh
 npm install
 npm run editor     # local region editor at http://127.0.0.1:4322
-# After a static publication exists locally:
-npm run dev        # view the last successfully published static archive (port printed by Astro)
+# Viewer development (release previews are available in the editor):
+npm run dev        # legacy viewer development; use the editor for release previews
 ```
 
 Building the map yourself starts at **Pipeline** below. Prepare and preview a publication from the editor;
@@ -67,81 +67,63 @@ while you pan), `#metro` (whole region).
 
 ## Hosting
 
-**Default: one Cloudflare Worker with static pages and map tiles.** Each region has its own path,
-such as `/israel-center`; named city paths such as `/tel-aviv-yafo` still work. No R2 bucket is needed.
+**One Cloudflare Worker, independently published R2 regions.** Region paths such as
+`/israel-center` and city aliases such as `/tel-aviv-yafo` resolve to that region's current release.
+Publishing a brand-new region makes its URL available without redeploying the shared Worker.
 
-In the local editor, save your changes and use **Prepare publication** for a region. Preparation takes
-its compatible painted tiles, then a whole-area draft, then raw renders in remaining gaps. Unbuilt
-areas are listed as excluded; invalid existing builds must be fixed before publishing. It does not
-start painting. Open the prepared public viewer locally, then explicitly click **Publish** to deploy.
-
-The CLI uses the same flow:
+In the editor, save changes, **Prepare publication**, open **Preview publication**, then explicitly
+**Publish**. Preparation uses compatible detailed paintings, then a whole-area draft, then raw renders
+in remaining gaps. It lists unbuilt areas as excluded and rejects invalid existing builds. It does
+not start image generation. The preview includes the actual public viewer, credits and traffic.
 
 ```sh
-npm run publish -- israel-center --prepare-only  # prepare and validate; no upload
-npm run deploy -- <publication-id>              # deploy that prepared publication; asks first
-# Or prepare and ask to deploy in one command:
-npm run publish -- israel-center
+npm run publish -- israel-center --prepare-only  # prepare and validate locally; no upload
+npm run publish -- israel-center                 # prepare, then ask to upload this region to R2
+npm run deploy                                  # one-time shared Worker rollout, or Worker code updates
 ```
 
-Authenticate using `npx wrangler login` or a Workers deployment API token. `CLOUDFLARE_ACCOUNT_ID`
-selects your account. `SITE_DOMAIN` is optional; without it, use the Worker's `workers.dev` address.
-Preparation and local previews need neither credentials nor `TILES_ORIGIN`.
+Set `CLOUDFLARE_ACCOUNT_ID` and authenticate with `npx wrangler login` or a
+`CLOUDFLARE_API_TOKEN` with R2 object read/write permissions (plus Workers deployment permissions when
+deploying). The bucket `isometricworldtiles` is bound privately as `TILES` in `wrangler.jsonc`.
+`SITE_DOMAIN` optionally selects a custom site domain. Local preparation and preview need no credentials.
+The new publication flow does not need a public bucket, a tile domain, or `TILES_ORIGIN`.
 
-Publications stay under `data/publications/`: immutable candidate releases and a pointer to the last
-successful deployment. **Back up this directory along with your source artwork.** Publishing a region
-retains the last published versions of other regions in the deployment manifest; unchanged files are
-reused by Cloudflare. Other regions are not regenerated. Failed preparations/deployments retain prior
-successful state and source files. Existing R2 publications are not automatically imported.
+Each release is self-contained: `releases/<publication-id>/site/` holds its viewer pages and code;
+`releases/<publication-id>/regions/<region>/` holds mixed AVIF tiles, data and opening previews. A
+publish uploads only this region's release, checks uploaded sizes, then activates its
+`regions/<region>/current.json` pointer last. Other regions and their URLs keep their current release.
+An upload failure leaves the active region intact and retains the local candidate for retry. City
+aliases are checked for ownership; stale removed aliases do not expose old pages. The homepage keeps
+its initially published region and follows that region's current home view.
 
-Static publications include only the mixed map layer, with AVIF tiles across all zoom levels. The
-separate raw-view toggle and legacy WebP pyramid are omitted. Preparation checks the entire site's
-20,000-file allowance and 25 MiB per-file limit before deployment. All regions share this allowance.
+The map's files are stored in R2, so the Workers static-assets 20,000-file and 25 MiB limits do not
+constrain a region publication. Only the mixed map layer is exported; the separate raw toggle and
+legacy WebP pyramid are omitted. Release URLs are immutable; top-level pages resolve the active
+pointer. The Worker serves R2 assets through the site's own origin.
 
-**Analytics:** Pirsch (cookie-free), proxied first-party by the site's Worker (`worker/index.ts`, only
-`/p/*`; snippet in `web/src/components/MapPage.astro`, production builds only). Set the access key once
-(Pirsch → Settings → Integration → Add Client, type "Access Key"): `npx wrangler secret put PIRSCH_ACCESS_KEY`.
+**Back up `data/publications/` with your source artwork.** It contains immutable local candidates and
+per-region successful-publication records. Previous static archives and `data/web-state/` are retained;
+they are not automatically migrated. Do not run publishers concurrently from different machines:
+the existing build/publication lock coordinates only this local checkout. Releases accumulate locally
+and in R2; this flow does not delete old releases automatically.
 
-### Legacy map data (R2)
+The first rollout needs the shared Worker deployed with its R2 binding. Region publishing after that
+needs no viewer deployment. Preparing or publishing a region never deploys the shared Worker.
+Cloudflare billing and quotas for R2 operations, storage and Worker requests still apply; there is no
+site-wide static map bundle.
 
-The original R2 workflow remains available explicitly through `npm run publish -- <region> --legacy-r2`.
-After an R2 publish, rebuild and deploy the legacy viewer with `npm run build` and
-`npm -w pipeline exec tsx src/deploy.ts`; these commands require the R2 settings below. The normal
-`npm run deploy -- <publication-id>` command deploys a prepared static publication instead.
+**Analytics:** Pirsch (cookie-free), proxied first-party by `worker/index.ts` under `/p/*`. Set its
+access key once with `npx wrangler secret put PIRSCH_ACCESS_KEY`. Local candidate previews disable
+analytics. The editor/API remain local and are never deployed.
 
-Map data is not in git or `web/public`. It lives in the R2 bucket `isometricworldtiles` (Cloudflare account
-`CLOUDFLARE_ACCOUNT_ID`), served under `regions/<region>/` from its public origin `TILES_ORIGIN` (`.env`,
-see `.env.example`; read by `pipeline/src/hosting.ts`).
+### Legacy export cache
 
-```
-data/derived/<area>/{render,paint,height}   sources (local only; expensive: back them up)
-        │ npm run export -- <areas>          only tiles whose source changed (state: data/web-state/<region>.json)
-        ▼
-data/web/regions/<region>/                  local cache = unpublished changes
-        │ npm run dev                        dev server serves the cache, redirects everything else to R2
-        │ npm run publish -- <region> --legacy-r2  upload (asks [y/N]), check, record state, empty the cache
-        ▼
-R2 isometricworldtiles/regions/<region>/    production (dev and deployed builds read it)
-        │ legacy viewer build + deploy       pages pick up the new file names and previews
-```
-
-- **Redeploy the legacy viewer after every R2 publish.** Each page is built with the published `world.json`: it preloads the
-  content-hashed files named there and shows the city preview from it. Without a redeploy the site still
-  works (the viewer reads the live `world.json`), but the preloads miss and the preview shows the old view.
-
-- Everything but `data/world.json` is cached for a year (`immutable`): tile URLs carry `?v=<content hash>`
-  from `tiles-<layer>.<hash>.json`, and the data files and city previews have their hash in the name, so a
-  re-painted tile or a new export gets new URLs. `world.json` (60 s) names the current files; the page
-  preloads the ones its build saw. Tiles are AVIF; the last WebP pyramid (`tiles.json`, `.webp`) stays as
-  the fallback for browsers without AVIF.
-- Export works without the cache: lower zoom levels that need an unchanged neighbour fetch it from R2.
-  Exports stack until you publish (`data/web/<region>.state.json`); deleting `data/web/` drops unpublished
-  work and nothing else. Keep `data/web-state/<region>.json`: it records the published state.
-- Publish uses the wrangler login (`npx wrangler login`) or `CLOUDFLARE_API_TOKEN`. The Cloudflare API allows
-  ~4 uploads/s: a whole region (~9k files) takes ~40 min once; later publishes carry only changes.
-  `--keep` leaves the cache in place, `--yes` skips the question.
-- The bucket is public, read-only (CORS: any origin, GET/HEAD), so a production build works from any host or
-  local port. In dev, `/regions/*` goes through the dev server: the local cache first, then proxied from R2.
+The older `npm run export -- <areas>` path writes changed tiles to `data/web/regions/<region>/`, with
+published hashes in `data/web-state/<region>.json`. Its explicit `--legacy-r2` uploader and
+`TILES_ORIGIN` are retained for existing public-bucket exports. They are separate from editor region
+releases. Do not delete `data/web-state/`; legacy development can overlay the unpublished cache over
+its configured public R2 origin. The new Prepare/Preview/Publish path uses its own immutable snapshots
+and never empties or replaces this legacy state.
 
 ## Pipeline
 
@@ -167,7 +149,7 @@ npm run render -- tlv-core --detail   # also retain 10 cm/pixel raw tiles; paint
 npm run paint -- tlv-core --near 32.064,34.775 --radius 2   # Codex repaint (optional, slow)
 npm run export -- rothschild tlv-core  # changed web tiles + data into the local cache (all areas of one region)
 npm run dev                            # preview: local cache over production tiles
-npm run publish -- israel-center --prepare-only  # prepare a static mixed-map publication locally
+npm run publish -- israel-center --prepare-only  # prepare one mixed-map R2 region release locally
 npm run dev                            # Astro + OpenSeadragon viewer
 pipeline/watch-export.sh &             # re-export every 20 min while painting (preview in dev; publish when happy)
 
@@ -187,7 +169,7 @@ npm -w pipeline exec tsx src/film.ts http://localhost:<port>/ ../video/tel-aviv-
 | render | `pipeline/src/render.ts`, `pipeline/page/renderer.ts` | Headless Chrome (Playwright) + three.js. Buildings sit on the terrain grid and get window-grid facades; tree crowns are instanced. Each tile gets a color pass and a height pass. No network access, no API keys. |
 | paint | `pipeline/src/paint.ts` | Codex CLI image generation (ChatGPT login, no API key). Each window gets four images: the render, the height map, the style reference (`pipeline/style/reference.png`) and the tree species sheet (`pipeline/style/trees.png`: ficus, tipuana, jacaranda, flame tree, olive, Aleppo pine, eucalyptus, date and fan palms; the render colour-codes each crown's species, mostly one species per ~40 m patch). Windows are 1024 px with stride 896, painted in rings from the centre; each continues its painted neighbours. Open sea reuses one validated sea texture. Any window with a black band or patch is repainted, and every restart re-checks finished windows. Negative window numbers need `--window=-7,4`. To fix something on a seam, delete the neighbour sharing it first (each window copies its painted neighbours' edge strips, so a repaint would copy the old mistake back). When tiles are assembled, deep water in every window is shifted to the median deep-sea colour, fading in from the coast, so the sea has no window-sized patches. `--older=<ISO time>` repaints windows painted before that time (after a style change) alongside a normal run. `--assemble` only rebuilds the art tiles. |
 | export | `pipeline/src/export.ts` | Builds the `map` layer (paints, renders where unpainted) and the `photo` layer (renders) as an AVIF pyramid, only the tiles whose source changed since the published state, into the local cache. Every tile's content hash goes into `tiles-<layer>.<hash>.json` (the viewer requests `?v=<hash>`). Each city's opening view is saved as a small preview image (`preview/`), shown until the tiles are in. Roads go out columnar and delta-coded. OSM borders are projected onto the real terrain height from the height pass. OSM road bridges (layer > 0) are drawn over the painted tiles in the painted road style, so a bridge deck always lies on top of any rails or lanes Codex drew across it. |
-| publish | `pipeline/src/publish.ts` | Uploads the cache to the R2 bucket (tiles and previews first, `world.json` last), checks every upload, records the published state, empties the cache. |
+| publish | `pipeline/src/publication.ts` | Prepares one mixed-map region release, uploads its viewer and map files to R2, then switches only that region’s activation pointer after verification. |
 | web | `web/src/scripts/map.ts`, `traffic.ts`, `cats.ts`, `sky.ts` | OpenSeadragon deep zoom: a sparse pyramid with a tile index (no 404s), level blending, and zoom limited to the metro. A canvas overlay draws borders, labels, and simulated cars and buses on OSM roads (split at every shared node): lanes within the drawn asphalt, car following with safe gaps, junctions taken in turns by approach, drifting cruise speeds; hidden behind buildings using the height pass and under bridges (higher OSM layer). A few street cats (~1 per 900 m of street) sit and stroll on the pavements when zoomed in close; small flocks of green parakeets dart over the streets, and every ~2 min an airliner comes in from the sea on the Ben Gurion approach and fades out inland. Keys: **B** borders · **T** traffic · **P** raw render · **I** about · **V** video mode (`?video`). `/#metro` shows the whole metro. |
 
 Surface parking polygons get schematic bay markings and driving aisles clipped to their boundaries. These indicate parking to the painter, rather than surveyed stall positions; explicitly unpaved lots are left unmarked and underground or multi-storey parking is excluded from the ground surface.

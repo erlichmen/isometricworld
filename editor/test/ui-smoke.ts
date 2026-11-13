@@ -69,7 +69,7 @@ try {
     if (action === 'preview') { await route.fulfill({ json: { url: 'http://127.0.0.1:4322/publication-preview-fixture' } }); return; }
     assert.equal(value.revision, (await store.snapshot()).revision);
     if (action === 'prepare') {
-      const job = { id: '66666666-6666-4666-8666-666666666666', region: value.region, revision: value.revision, action: 'prepare' as const, status: 'running' as const, startedAt: new Date().toISOString(), log: 'Preparing static assets' };
+      const job = { id: '66666666-6666-4666-8666-666666666666', region: value.region, revision: value.revision, action: 'prepare' as const, status: 'running' as const, startedAt: new Date().toISOString(), log: 'Preparing R2 region release' };
       publications = { active: job, job }; await route.fulfill({ status: 202, json: job }); return;
     }
     assert.equal(action, 'publish'); publishStarts++;
@@ -217,6 +217,8 @@ try {
   await page.waitForFunction(() => !(document.querySelector('#publish-publication') as HTMLButtonElement).disabled);
   assert.equal(publishStarts, 0, 'preparation must never deploy automatically');
   assert.match(await page.locator('#publication-summary').textContent() ?? '', /Painted 1 · draft 2 · raw 3/);
+  assert.match(await page.locator('#publication-summary').textContent() ?? '', /R2 region: israel-center · 100 files/);
+  assert.doesNotMatch(await page.locator('#publication-summary').textContent() ?? '', /20,000|25 MiB/);
   await page.reload();
   await page.waitForFunction(() => !(document.querySelector('#preview-publication') as HTMLButtonElement).disabled);
   const popupReady = page.waitForEvent('popup');
