@@ -302,7 +302,8 @@ viewer.addOnceHandler("open", () => {
   } else if (city) {
     show(city.center[0], city.center[1], city.widthM);
   } else {
-    viewer.viewport.fitBounds(metro, true);
+    const a = globalToViewport(x0, y0), b = globalToViewport(x1, y1);
+    viewer.viewport.fitBounds(new OpenSeadragon.Rect(a.x, a.y, b.x - a.x, b.y - a.y), true);
   }
   viewer.addHandler("animation-finish", () => {
     // fully zoomed out: settle on the metro instead of wherever the cursor was

@@ -14,9 +14,9 @@ const pv = world.previews?.[city];
 const title = home ? "Isometric World" : `${c.title} · Isometric World`;
 const description = home ? "An isometric city map from open data." : `${c.title}: an isometric city map from open data.`;
 // crawlers need absolute URLs: site comes from SITE_DOMAIN (astro.config.mjs)
-const site = Astro.site ?? Astro.url;
-const pageUrl = new URL(Astro.url.pathname.replace(/(.)\/$/, "$1"), site).href;
-const ogImage = pv ? new URL(`${regionBase}/${pv.land.file}`, site).href : undefined;
+const site = Astro.site;
+const pageUrl = site ? new URL(Astro.url.pathname.replace(/(.)\/$/, "$1"), site).href : undefined;
+const ogImage = site && pv ? new URL(`${regionBase}/${pv.land.file}`, site).href : undefined;
 ---
 
 <html lang="en">
@@ -39,8 +39,8 @@ const ogImage = pv ? new URL(`${regionBase}/${pv.land.file}`, site).href : undef
 		<meta property="og:site_name" content="Isometric World" />
 		<meta property="og:title" content={title} />
 		<meta property="og:description" content={description} />
-		<link rel="canonical" href={pageUrl} />
-		<meta property="og:url" content={pageUrl} />
+		{pageUrl && <link rel="canonical" href={pageUrl} />}
+		{pageUrl && <meta property="og:url" content={pageUrl} />}
 		{ogImage && <meta property="og:image" content={ogImage} />}
 		<meta property="og:image:alt" content={home ? "Isometric World, an isometric city map from open data" : `${c.title}, isometric city map`} />
 		<meta name="twitter:card" content="summary_large_image" />
