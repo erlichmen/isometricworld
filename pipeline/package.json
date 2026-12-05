@@ -15,8 +15,10 @@
     "og": "tsx src/og.ts"
   },
   "dependencies": {
+    "gl": "9.0.0-rc.10",
     "playwright-core": "^1.65.0",
     "sharp": "^0.35.5",
+    "skia-canvas": "4.0.1",
     "three": "^0.187.0"
   },
   "devDependencies": {

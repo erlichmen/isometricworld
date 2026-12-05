@@ -677,14 +677,37 @@ h3 {
   overflow:auto;
 }
 
-.inspector h2 {
-  font-size:24px;
+.place-heading {
+  display:flex;
+  align-items:center;
+  gap:8px;
   margin:20px 0 8px;
 }
 
-.inspector>.muted {
+.place-heading h2 {
+  font-size:24px;
+  margin:0;
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+
+#zoom-area {
+  flex-shrink:0;
+  width:32px;
+  height:32px;
+}
+
+#place-details>.muted {
   font-size:11px;
   margin-bottom:20px;
+}
+
+#place-details>summary {
+  width:fit-content;
+  padding:6px 12px;
+  border-radius:999px;
+  background:var(--paper);
+  cursor:pointer;
 }
 
 .lock-note {
@@ -976,6 +999,12 @@ dialog {
 dialog::backdrop {
   background:#1c30294a;
   backdrop-filter:blur(3px);
+}
+
+#paint-style-dialog {
+  width:min(640px,calc(100vw - 32px));
+  max-height:calc(100dvh - 48px);
+  overflow:auto;
 }
 
 dialog h2 {

@@ -39,6 +39,7 @@ if(mode==='change-'+stage) await appendFile(join(root,'shared/src/world.json'),'
 `;
   for (const stage of ['fetch', 'ground', 'scene']) await writeFile(join(root, 'pipeline/src', `${stage}.ts`), common);
   await writeFile(join(root, 'pipeline/src/render.ts'), common + `
+if(process.argv.includes('--style-file')){const style=JSON.parse(await readFile(process.argv[process.argv.indexOf('--style-file')+1],'utf8'));if(!style.instructions)throw new Error('missing captured guidance');process.send?.({type:'codex-usage',callId:'00000000-0000-4000-8000-000000000009',usage:{inputTokens:120,cachedInputTokens:0,outputTokens:20}});}
 const sharp=(await import(${JSON.stringify(import.meta.resolve('sharp'))})).default;
 const world=JSON.parse(await readFile(join(root,'shared/src/world.json'),'utf8'));
 const r=world.regions.sample;
@@ -62,6 +63,7 @@ await writeFile(join(directory,'manifest.json'),JSON.stringify({area:'sample',bb
 `);
   await writeFile(join(root, 'pipeline/src/classify.ts'), common + `
 const output=process.argv[process.argv.indexOf('--output')+1];
+process.send?.({type:'codex-usage',callId:'00000000-0000-4000-8000-000000000001',usage:{inputTokens:100,cachedInputTokens:50,outputTokens:10}});
 await writeFile(output,JSON.stringify(mode==='bad-style'?{}:{instructions:'Low-rise detached housing; follow the measured geometry.',evidence:['Fixture open building tags'],uncertainties:['Roof materials are not tagged'],suggestedCharacter:'Unverified regional palette of cream facades.',geometryConstraints:['Preserve footprints and roof silhouettes.']}));
 `);
   await writeFile(join(root, 'pipeline/src/paint.ts'), common + `
@@ -72,6 +74,8 @@ for(let i=0;i<2;i++){
  const path=join(directory,(i-1)+'_2.png');
  try{await readFile(path);console.log('reusing painting '+i);}
  catch(error){if(error.code!=='ENOENT')throw error;await sharp({create:{width:1024,height:1024,channels:3,background:'#0000ff'}}).png().toFile(path);}
+ const usage={type:'codex-usage',callId:'00000000-0000-4000-8000-'+String(i+2).padStart(12,'0'),usage:{inputTokens:1000,cachedInputTokens:800,outputTokens:100}};
+ process.send?.(usage); process.send?.(usage);
  process.send?.({type:'paint-progress',completed:i+1,total:2,preview:true});
  if(i===0&&mode==='paint-partial-failure')throw new Error('fixture paint interrupted');
  if(i===0&&mode==='paint-live'){
@@ -111,6 +115,28 @@ async function finished(manager: BuildManager) {
   throw new Error('Fixture build timed out');
 }
 
+test('shared OSM load validates saved geometry, excludes other writers and permits a subsequent build', async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.manager.loadOsm('sample', 'stale', { load: async () => { throw new Error('must not download'); } }), /Configuration changed/);
+  await assert.rejects(f.manager.loadOsm('../escape', f.revision, { load: async () => { throw new Error('must not download'); } }), /Invalid area/);
+  let release!: () => void, entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const pending = f.manager.loadOsm('sample', f.revision, { load: async (name, area, region) => {
+    assert.equal(name, 'sample'); assert.deepEqual(area, f.world.areas.sample); assert.deepEqual(region, f.world.regions.sample);
+    entered();
+    await new Promise<void>(resolve => { release = resolve; });
+    return { type: 'FeatureCollection', features: [] };
+  } });
+  await started;
+  await assert.rejects(f.manager.start('sample', f.revision), /Another build|active/);
+  await assert.rejects(f.manager.withSaveLock(async () => {}), /Another build|active/);
+  release(); await pending;
+  await assert.rejects(access(join(f.root, 'order.log')), /ENOENT/, 'loading OSM must not run render stages');
+  await f.manager.start('sample', f.revision);
+  assert.equal((await finished(f.manager)).status, 'succeeded', 'OSM provenance allows the first build to reuse loaded raw data');
+  await f.unchanged();
+});
+
 test('detached build survives launching server exit, reattaches, orders stages and preserves protected files', async t => {
   const f = await fixture(t);
   const entry = `import {BuildManager} from ${JSON.stringify(new URL('../server/builds.ts', import.meta.url).href)}; const job=await new BuildManager(${JSON.stringify(f.root)}).start('sample',${JSON.stringify(f.revision)});console.log(JSON.stringify(job));`;
@@ -123,9 +149,10 @@ test('detached build survives launching server exit, reattaches, orders stages a
   await assert.rejects(reloaded.withSaveLock(async () => 'write'), /Another build/);
   const job = await finished(reloaded);
   assert.equal(job.status, 'succeeded', job.log);
+  assert.deepEqual(job.paintEstimate, { tiles: 2, windows: 8 });
   assert.deepEqual(job.completedStages, ['fetch', 'ground', 'scene', 'render', 'preview']);
   assert.equal(await readFile(join(f.root, 'order.log'), 'utf8'), 'fetch\nground\nscene\nrender\n');
-  assert.match(job.log, /fixture render \["sample","-j","2","--force","--detail"\]/);
+  assert.match(job.log, /fixture render \["sample","--backend","skia","-j","\d+","--cpu-threads","\d+","--force","--detail"\]/);
   assert.ok(job.credits.includes(COPERNICUS_CREDIT));
   assert.ok(job.credits.includes('Fixture municipality'));
   const metadata = await sharp(await reloaded.preview(job.id)).metadata();
@@ -340,6 +367,7 @@ test('painting streams partial previews and counts, survives reload and holds th
   assert.equal(partial?.id, started.id);
   assert.equal(partial?.status, 'running');
   assert.deepEqual(partial?.progress, { completed: 1, total: 2 });
+  assert.deepEqual(partial?.codexUsage, { inputTokens: 1100, cachedInputTokens: 850, outputTokens: 110 }, 'classification and paint usage stream once per call, including duplicate reports');
   assert.ok(partial!.previewVersion! >= 2);
   const partialBytes = await reloaded.preview(started.id);
   assert.notDeepEqual(partialBytes, rawBytes);
@@ -355,6 +383,7 @@ test('painting streams partial previews and counts, survives reload and holds th
   assert.equal(done.status, 'succeeded', done.log);
   assert.equal(done.kind, 'paint');
   assert.deepEqual(done.progress, { completed: 2, total: 2 });
+  assert.deepEqual(done.codexUsage, { inputTokens: 2100, cachedInputTokens: 1650, outputTokens: 210 });
   assert.deepEqual(done.completedStages, ['classify', 'paint', 'preview']);
   assert.ok(done.credits.includes('Painted with AI'));
   assert.ok(done.credits.includes('Fixture municipality'));
@@ -404,7 +433,7 @@ test('OSM refresh is a durable raw build with fresh-download flag and preserved 
   assert.equal(job.refreshOsm, true);
   assert.deepEqual(job.completedStages, ['fetch', 'ground', 'scene', 'render', 'preview']);
   assert.match(job.log, /fixture fetch \["sample","--refresh-osm"\]/);
-  assert.match(job.log, /fixture render \["sample","-j","2","--force","--detail"\]/);
+  assert.match(job.log, /fixture render \["sample","--backend","skia","-j","\d+","--cpu-threads","\d+","--force","--detail"\]/);
   const input = JSON.parse(await readFile(join(f.manager.jobDirectory(job.id), 'input.json'), 'utf8'));
   assert.equal(input.refreshOsm, true);
   await f.unchanged();
@@ -444,6 +473,7 @@ test('selected jobs validate manifest coordinates, dispatch selections and mix c
   await assert.rejects(f.manager.start('sample', f.revision, 'paint', 'draft', false, [{ x: -1, y: 2 }]), /requires selected-tile/);
   await f.manager.start('sample', f.revision, 'paint', 'draft'); await finished(f.manager);
   delete raw.previewGrid; await f.manager.writeJob(raw);
+  assert.deepEqual((await f.manager.snapshot('sample')).job?.paintEstimate, { tiles: 2, windows: 8 }, 'older previews use known manifest tiles for the estimate');
   const legacy = await f.manager.selectionPreview(raw.id);
   assert.match(legacy.tileSource, /selection-v\d+\.dzi$/);
   const legacyVersion = Number(/selection-v(\d+)/.exec(legacy.tileSource)![1]);
@@ -541,5 +571,36 @@ for (const mode of ['fail-classify', 'bad-style']) test(`classification ${mode} 
   assert.equal(await readFile(join(f.root, 'order.log'), 'utf8'), 'classify\n');
   assert.equal(await f.manager.paintStyle('sample'), null);
   assert.ok((await f.manager.preview(failed.id)).length);
+  await f.unchanged();
+});
+
+test('Skia raw builds capture CPU settings and do not require Chrome; explicit Chrome still validates installation', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.root, '.env'), 'RENDER_BACKEND=skia\nRENDER_WORKERS=4\nRENDER_CPU_THREADS=2\nCHROME_PATH=/missing/browser\n');
+  const job = await f.manager.start('sample', f.revision);
+  const input = JSON.parse(await readFile(join(f.manager.jobDirectory(job.id), 'input.json'), 'utf8'));
+  assert.deepEqual(input.render, { backend: 'skia', workers: 4, threads: 2 });
+  const completed = await finished(f.manager);
+  assert.equal(completed.status, 'succeeded');
+  const log = completed.log;
+  assert.match(log, /"--backend","skia","-j","4","--cpu-threads","2"/);
+  await writeFile(join(f.root, '.env'), 'RENDER_BACKEND=chrome\nCHROME_PATH=/missing/browser\n');
+  await assert.rejects(f.manager.start('sample', f.revision), /Chrome\/Chromium was not found/);
+  await assert.rejects(access(f.manager.lockPath));
+});
+
+
+test('raw builds snapshot reviewed area guidance and account for 3D style compilation usage',async t=>{
+  const f=await fixture(t);
+  await f.manager.start('sample',f.revision);await finished(f.manager);
+  const saved=await f.manager.saveStyle('sample',f.revision,'Detached houses with red pitched roofs.','Warm cream walls.');
+  const started=await f.manager.start('sample',f.revision);
+  const input=JSON.parse(await readFile(join(f.manager.jobDirectory(started.id),'input.json'),'utf8'));
+  assert.deepEqual(input.style,saved);
+  const completed=await finished(f.manager);
+  assert.equal(completed.status,'succeeded',completed.log);
+  assert.match(completed.log,/fixture render.*--style-file/);
+  assert.deepEqual(JSON.parse(await readFile(join(f.manager.jobDirectory(started.id),'style.json'),'utf8')),saved);
+  assert.deepEqual(completed.codexUsage,{inputTokens:120,cachedInputTokens:0,outputTokens:20});
   await f.unchanged();
 });

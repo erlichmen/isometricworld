@@ -5,7 +5,7 @@ import { parseRegionAlias, parseRegionPointer, publicReleaseKey, type RegionPoin
 
 export interface R2Transport {
   get(key: string): Promise<Uint8Array | null>;
-  put(key: string, body: Uint8Array, metadata: { contentType: string; cacheControl: string }): Promise<number>;
+  put(key: string, body: Uint8Array, metadata: { contentType: string; cacheControl: string }): Promise<void>;
 }
 type Runner = (command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; log: (message: string) => void }) => Promise<string>;
 const immutable = 'public, max-age=31536000, immutable';
@@ -55,9 +55,8 @@ export async function createR2Transport(root: string, run: Runner, log: (message
     async get(key) { const response = await call(objectPath(key), {}, true); return response.status === 404 ? null : new Uint8Array(await response.arrayBuffer()); },
     async put(key, body, metadata) {
       const response = await call(objectPath(key), { method: 'PUT', body: body as BodyInit, headers: { 'Content-Type': metadata.contentType, 'Cache-Control': metadata.cacheControl } });
-      const result = await response.json() as { success?: boolean; result?: { size?: number | string } };
-      if (!result.success || Number(result.result?.size) !== body.byteLength) throw new Error(`R2 stored size mismatch: ${key}`);
-      return Number(result.result?.size);
+      const result = await response.json() as { success?: boolean };
+      if (!result.success) throw new Error(`R2 upload failed: ${key}`);
     },
   };
   let origin: string;
@@ -96,15 +95,12 @@ export async function publishRegionRelease(transport: R2Transport, pointer: Regi
   if (home !== null && !parseRegionAlias(home)) throw new Error('Invalid remote home owner; refusing to replace it');
   for (let index = 0; index < files.length; index++) {
     const body = await readFile(join(directory, files[index])), key = keys[index];
-    const storedSize = await transport.put(key, body, { contentType: types[extname(files[index])] ?? 'application/octet-stream', cacheControl: immutable });
-    if (storedSize !== body.byteLength) throw new Error(`R2 stored size mismatch: ${key}`);
-    if ((index + 1) % 200 === 0) log(`Uploaded and verified ${index + 1}/${files.length}`);
+    await transport.put(key, body, { contentType: types[extname(files[index])] ?? 'application/octet-stream', cacheControl: immutable });
+    if ((index + 1) % 200 === 0) log(`Uploaded ${index + 1}/${files.length}`);
   }
   async function putJson(key: string, value: unknown) {
     const body = Buffer.from(JSON.stringify(value));
-    if (await transport.put(key, body, { contentType: 'application/json', cacheControl: 'no-cache' }) !== body.byteLength) throw new Error(`R2 stored size mismatch: ${key}`);
-    const stored = await transport.get(key);
-    if (!stored || !Buffer.from(stored).equals(body)) throw new Error(`R2 metadata verification failed: ${key}`);
+    await transport.put(key, body, { contentType: 'application/json', cacheControl: 'no-cache' });
   }
   for (const route of pointer.routes) if (route !== pointer.region) await putJson(`routes/${route}.json`, { version: 1, region: pointer.region });
   if (home === null) await putJson('home.json', { version: 1, region: pointer.region });

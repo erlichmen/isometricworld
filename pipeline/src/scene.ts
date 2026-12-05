@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { generationCoverage, openArea } from "./areas.ts";
 import { axes, CAMERA, ecefToEnu, enuToPixel, llhToEcef } from "./camera.ts";
 import { DERIVED, RAW, readJson } from "./paths.ts";
+import { buildingAppearance, type BuildingAppearance } from './building-style.ts';
 import { businessSigns, type BusinessSign, type MapItem } from './map-items.ts';
 
 type P2 = [number, number];
@@ -96,7 +97,7 @@ const out = join(DERIVED, name, "scene");
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
-type Building = { ring: P2[]; h: number; s: number; g: number | null };
+type Building = { ring: P2[]; h: number; s: number; g: number | null; appearance?: BuildingAppearance };
 const buildings: Building[] = [];
 const tlvCover: P2[][] = [];
 
@@ -147,7 +148,7 @@ for (const el of osm.elements) {
   const levels = parseFloat(t["building:levels"]);
   let h = parseFloat(t.height) || (levels ? levels * FLOOR + 1 : 0);
   if (!h) h = Math.abs(area2(ring)) > 1500 ? 14 : ["house", "garage", "shed", "kiosk"].includes(t.building) ? 5 : 13;
-  buildings.push({ ring, h, s: style(h, t.amenity || t.building === "school" ? "public" : "regular", el.id), g: null });
+  buildings.push({ ring, h, s: style(h, t.amenity || t.building === "school" ? "public" : "regular", el.id), g: null, appearance: buildingAppearance(t) });
   osmCount++;
 }
 console.log(`  osm buildings (outside municipal layer): ${osmCount}`);
@@ -205,7 +206,7 @@ for (const f of can.features) {
 console.log(`  tree crowns: ${trees.length}`);
 
 // 4. Bin objects by the render tiles they can appear on (base … top, + margin).
-const bins = new Map<string, { b: Array<[P2[], number, number, number | null]>; t: Array<[number, number, number, number]>; s: BusinessSign[] }>();
+const bins = new Map<string, { b: Array<[P2[], number, number, number | null, BuildingAppearance?]>; t: Array<[number, number, number, number]>; s: BusinessSign[] }>();
 const add = (minx: number, miny: number, maxx: number, maxy: number, fn: (bin: any) => void) => {
   for (let ty = Math.floor((miny - 8) / T); ty <= Math.floor((maxy + 8) / T); ty++)
     for (let tx = Math.floor((minx - 8) / T); tx <= Math.floor((maxx + 8) / T); tx++) {
@@ -219,7 +220,7 @@ for (const b of buildings) {
   const pts = b.ring.flatMap(([x, y]) => [enuToPixel([x, y, GROUND_GUESS - 15]), enuToPixel([x, y, GROUND_GUESS + 25 + b.h])]);
   const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
   const ring = b.ring.map(([x, y]) => [Math.round(x * 100) / 100, Math.round(y * 100) / 100] as P2);
-  add(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), (bin) => bin.b.push([ring, Math.round(b.h * 10) / 10, b.s, b.g && Math.round(b.g * 10) / 10]));
+  add(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), (bin) => bin.b.push([ring, Math.round(b.h * 10) / 10, b.s, b.g && Math.round(b.g * 10) / 10, ...(b.appearance ? [b.appearance] : [])]));
 }
 for (const t of trees) {
   const a = enuToPixel([t[0], t[1], GROUND_GUESS - 15]), c = enuToPixel([t[0], t[1], GROUND_GUESS + 25 + t[3] + t[2]]);

@@ -17,8 +17,7 @@ import { join } from "node:path";
 import { parseArgs } from 'node:util';
 import { generationCoverage, openArea } from "./areas.ts";
 import { RAW, readJson } from "./paths.ts";
-import { fetchOsm } from "./osm-fetch.ts";
-import { itemSelectors } from './map-items.ts';
+import { loadOsmData } from "./osm-data.ts";
 
 const TLV = "https://gisn.tel-aviv.gov.il/arcgis/rest/services/IView2/MapServer/{layer}/query";
 const UA = { "User-Agent": "isometric-world/0.3 (open-data isometric map)" };
@@ -77,35 +76,7 @@ if (coverageChanged || !existsSync(join(dir, "tlv_buildings.geojson")))
     "id_binyan,t_sug_mivne,ms_komot,gova_simplex_2019,min_height,max_height,year", "id_binyan")));
 if (coverageChanged || !existsSync(join(dir, "tlv_canopy.geojson")))
   writeFileSync(join(dir, "tlv_canopy.geojson"), JSON.stringify(await arcgis(574, bbox, "OBJECTID", "OBJECTID")));
-if (coverageChanged || refresh || !existsSync(join(dir, "osm.json"))) {
-  const data = await fetchOsm(bbox, b => `way["building"]${b}; relation["building"]${b}; node["natural"="tree"]${b};`, join(dir, "osm.json"), "osm", refresh);
-  console.log(`  osm: ${data.elements.length} elements`);
-}
-if (coverageChanged || refresh || !existsSync(join(dir, "roads.json"))) {
-  const data = await fetchOsm(bbox, b => `way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|living_street|service)$"]["area"!="yes"]${b};`, join(dir, "roads.json"), "roads", refresh);
-  console.log(`  roads: ${data.elements.length} ways`);
-}
-if (coverageChanged || refresh || !existsSync(join(dir, "ground.json"))) {
-  const [s, w, n, e] = bbox, m = 0.02;
-  const data = await fetchOsm([Math.max(-90, s - m), Math.max(-180, w - m), Math.min(90, n + m), Math.min(180, e + m)], b => `
-  way["highway"]["tunnel"!~"yes|building_passage"]${b};
-  way["area:highway"]${b};
-  way["railway"~"^(rail|light_rail|tram)$"]["tunnel"!="yes"]${b};
-  nwr["landuse"]${b};
-  nwr["leisure"~"^(park|garden|pitch|playground|stadium|track|golf_course|swimming_pool|dog_park|nature_reserve|recreation_ground|marina|sports_centre)$"]${b};
-  nwr["natural"~"^(water|beach|sand|scrub|grassland|wood|wetland|coastline|bare_rock|heath)$"]${b};
-  nwr["water"]${b};
-  nwr["waterway"="riverbank"]${b};
-  nwr["amenity"~"^(parking|school|university|college|hospital|grave_yard)$"]${b};
-  nwr["man_made"~"^(pier|breakwater|groyne|bridge)$"]${b};
-  nwr["place"="square"]${b};
-`, join(dir, "ground.json"), "ground", refresh);
-  console.log(`  ground: ${data.elements.length} elements`);
-}
-if (coverageChanged || refresh || !existsSync(join(dir, 'items.json'))) {
-  const data = await fetchOsm(bbox, itemSelectors, join(dir, 'items.json'), 'map items', refresh);
-  console.log(`  map items: ${data.elements.length} elements`);
-}
+await loadOsmData(dir, generation, refresh);
 mkdirSync(join(RAW, "dem"), { recursive: true });
 {
   const [s, w, n, e] = bbox;

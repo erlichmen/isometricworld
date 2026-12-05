@@ -13,7 +13,11 @@ import { validatePaintStyle, type PaintStyle } from '../../pipeline/src/paint-st
 import { previewPyramid, previewDzi, renderPreviewTile, PREVIEW_TILE_SIZE, type PreviewPyramid } from './preview-tiles.ts';
 import { mixedPreview, renderIdentity } from './mixed-preview.ts';
 import { PreviewDetailLookup, type PreviewDetails } from './preview-details.ts';
-import { selectedPaintTiles, type PaintTile, type PaintGrid } from '../../shared/src/paint-tiles.ts';
+import { paintWindows, selectedPaintTiles, type PaintTile, type PaintGrid } from '../../shared/src/paint-tiles.ts';
+import type { CodexUsage } from '../../shared/src/codex-usage.ts';
+import type { OsmService } from './osm.ts';
+import { areaStyleKey } from '../../pipeline/src/render-style.ts';
+import { renderSettings } from '../../pipeline/src/render-settings.ts';
 
 export type PaintMode = 'final' | 'draft' | 'test' | 'tiles';
 export type BuildStage = 'fetch' | 'ground' | 'scene' | 'render' | 'preview' | 'paint' | 'classify';
@@ -26,12 +30,14 @@ export type BuildJob = {
   kind?: 'paint' | 'classify'; mode?: PaintMode; style?: PaintStyle; styleHash?: string;
   refreshOsm?: boolean;
   tiles?: PaintTile[]; previewGrid?: PaintGrid;
+  paintEstimate?: { tiles: number; windows: number };
+  codexUsage?: CodexUsage;
   progress?: { completed: number; total: number }; previewVersion?: number;
 };
 export type BuildSnapshot = { active: BuildJob | null; job: BuildJob | null; style?: PaintStyle | null };
 export const BUILD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const COPERNICUS_CREDIT = 'Copernicus DEM: © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved';
-export type BuildInput = { root: string; revision: string; area: Area; camera: object; chrome: string; loader: string; kind?: 'paint' | 'classify'; mode?: PaintMode; refreshOsm?: boolean; tiles?: PaintTile[]; renderKey?: string };
+export type BuildInput = { root: string; revision: string; area: Area; camera: object; chrome: string; loader: string; kind?: 'paint' | 'classify'; mode?: PaintMode; refreshOsm?: boolean; tiles?: PaintTile[]; renderKey?: string; render?: ReturnType<typeof renderSettings>; style?: PaintStyle };
 type Lock = { id: string | null; token: string; pid: number; childPid?: number; groupPid?: number };
 
 export async function atomicJson(path: string, value: unknown) {
@@ -93,7 +99,7 @@ export class BuildManager {
   async readJob(id: string) { return readJson<BuildJob>(join(this.jobDirectory(id), 'job.json')); }
   async writeJob(job: BuildJob) { await atomicJson(join(this.jobDirectory(job.id), 'job.json'), job); }
   private styleKey(input: Pick<BuildInput, 'area' | 'camera'>) {
-    return createHash('sha256').update(JSON.stringify({ area: input.area, camera: input.camera })).digest('hex');
+    return areaStyleKey(input);
   }
   async paintStyle(area: string, input?: Pick<BuildInput, 'area' | 'camera'>): Promise<PaintStyle | null> {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(area) || area.length > 100) throw new EditorError('Invalid area identifier');
@@ -191,7 +197,8 @@ export class BuildManager {
       try { const size = (await file.stat()).size; const buffer = Buffer.alloc(Math.min(size, 64 * 1024)); await file.read(buffer, 0, buffer.length, Math.max(0, size - buffer.length)); log = buffer.toString(); }
       finally { await file.close(); }
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-    return { ...job, log };
+    const tiles = job.previewGrid?.tiles ?? (job.previewUrl ? (await optionalJson<{ tiles: PaintTile[] }>(join(this.root, 'data/derived', job.area, 'manifest.json')))?.tiles : undefined);
+    return { ...job, log, ...(tiles ? { paintEstimate: { tiles: tiles.length, windows: paintWindows(tiles).length } } : {}) };
   }
   async snapshot(area?: string): Promise<BuildSnapshot> {
     if (area !== undefined && (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(area) || area.length > 100)) throw new EditorError('Invalid area identifier');
@@ -217,6 +224,8 @@ export class BuildManager {
   }
   private async checkRawCache(area: string, input: BuildInput, hasManifest: boolean) {
     if (hasManifest) return;
+    const source = await optionalJson<Pick<BuildInput, 'area' | 'camera'>>(join(this.root, 'data/raw', area, 'osm-source.json'));
+    if (source?.area && isDeepStrictEqual(source.area.bbox, input.area.bbox) && isDeepStrictEqual(source.camera, input.camera)) return;
     const raw = await readdir(join(this.root, 'data/raw', area)).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     if (!raw.length) return;
     const ids = await readdir(join(this.directory, 'jobs'));
@@ -229,6 +238,25 @@ export class BuildManager {
     if (!previous || !isDeepStrictEqual(previous.area.bbox, input.area.bbox) || !isDeepStrictEqual(previous.camera, input.camera)) {
       throw new EditorError('Cached raw data has different or unverified bounds/camera. Use a new area identifier.', 409);
     }
+  }
+  async loadOsm(area: unknown, revision: unknown, osm: Pick<OsmService, 'load'>) {
+    if (typeof area !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(area) || area.length > 100) throw new EditorError('Invalid area identifier');
+    if (typeof revision !== 'string') throw new EditorError('revision must be a string');
+    return this.withSaveLock(async () => {
+      const saved = await readBuildWorld(this.root);
+      if (saved.revision !== revision) throw new EditorError('Configuration changed on disk. Reload before loading OSM.', 409);
+      if (!Object.hasOwn(saved.world.areas, area)) throw new EditorError('Unknown saved area');
+      const config = saved.world.areas[area], region = saved.world.regions[config.region];
+      if (config.bbox[2] - config.bbox[0] > 0.05 || config.bbox[3] - config.bbox[1] > 0.05) throw new EditorError('OSM inspection is limited to 0.05° in each direction. Select a smaller area.');
+      const input: BuildInput = { root: this.root, revision, area: config, camera: buildCamera(saved.world, config.region), chrome: '', loader: '' };
+      const manifest = await checkManifest(this.root, area, input);
+      await this.checkRawCache(area, input, !!manifest);
+      const directory = join(this.root, 'data/raw', area);
+      await mkdir(directory, { recursive: true });
+      // Record verified provenance before downloading so an interrupted load can resume or build safely.
+      await atomicJson(join(directory, 'osm-source.json'), { area: config, camera: input.camera });
+      return osm.load(area, config, region);
+    });
   }
   async start(area: unknown, revision: unknown, kind?: 'paint' | 'classify', mode: PaintMode = 'final', refreshOsm = false, tiles?: unknown): Promise<BuildJob> {
     if (typeof area !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(area) || area.length > 100) throw new EditorError('Invalid area identifier');
@@ -245,16 +273,18 @@ export class BuildManager {
       if (config.bbox[2] - config.bbox[0] > 0.25 || config.bbox[3] - config.bbox[1] > 0.25) throw new EditorError('Build areas must be no wider or taller than 0.25 degrees.');
       let env: Record<string, string | undefined> = {};
       try { env = parseEnv(await readFile(join(this.root, '.env'), 'utf8')); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      const render = kind ? undefined : renderSettings({}, { ...env, ...process.env });
       let chrome: string | undefined = process.env.CHROME_PATH ?? env.CHROME_PATH;
       const candidates = chrome ? [chrome] : ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
       chrome = undefined;
-      if (!kind) for (const candidate of candidates) { try { await access(candidate, constants.X_OK); chrome = candidate; break; } catch { /* Try the next installed browser. */ } }
-      if (!chrome && !kind) throw new EditorError('Chrome/Chromium was not found. Set CHROME_PATH before building.');
+      if (render?.backend === 'chrome') for (const candidate of candidates) { try { await access(candidate, constants.X_OK); chrome = candidate; break; } catch { /* Try the next installed browser. */ } }
+      if (!chrome && render?.backend === 'chrome') throw new EditorError('Chrome/Chromium was not found. Set CHROME_PATH before building.');
       const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
       await access(fileURLToPath(loader), constants.R_OK);
       const scripts = kind === 'classify' ? ['classify'] : kind === 'paint' ? ['classify', mode === 'final' ? 'paint' : 'paint-preview'] : ['fetch', 'ground', 'scene', 'render'];
       for (const stage of scripts) await access(join(this.root, 'pipeline/src', `${stage}.ts`), constants.R_OK);
-      const input: BuildInput = { root: this.root, revision, area: config, camera: buildCamera(saved.world, config.region), chrome: chrome ?? '', loader, kind, ...(kind === 'paint' ? { mode } : {}), ...(refreshOsm ? { refreshOsm } : {}) };
+      const input: BuildInput = { root: this.root, revision, area: config, camera: buildCamera(saved.world, config.region), chrome: chrome ?? '', loader, kind, ...(render ? { render } : {}), ...(kind === 'paint' ? { mode } : {}), ...(refreshOsm ? { refreshOsm } : {}) };
+      if (!kind) { const style = await this.paintStyle(area, input); if (style) input.style = style; }
       const manifest = await checkManifest(this.root, area, input, !!kind);
       if (manifest) input.renderKey = await renderIdentity(this.root, area);
       if (mode === 'tiles') {

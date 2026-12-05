@@ -1,9 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { convertOsm, OsmService } from '../server/osm.ts';
+import { generationCoverage } from '../../pipeline/src/areas.ts';
+import { useRegion } from '../../pipeline/src/camera.ts';
+import type { Area, Region } from '../../shared/src/index.ts';
+import { loadOsmData } from '../../pipeline/src/osm-data.ts';
 
 const points = [{lat: 1, lon: 1}, {lat: 1, lon: 1.01}, {lat: 1.01, lon: 1.01}, {lat: 1, lon: 1}];
 const response = (elements: unknown[]) => ({ version: 0.6, osm3s: { timestamp_osm_base: '2026-01-01' }, elements });
@@ -51,28 +55,38 @@ test('linear river relations preserve open member ways as MultiLineString', () =
   assert.equal(result.features[0].geometry.type, 'MultiLineString');
   assert.deepEqual(result.features[0].geometry.coordinates, [[[1, 1], [1.01, 1]], [[1.01, 1], [1.01, 1.01]]]);
 });
-test('bounds requests, caches completed responses and exposes upstream errors', async t => {
+test('explicit loading refreshes shared data while preview builds reuse it without expiry', async t => {
   const root = await mkdtemp(join(tmpdir(), 'editor-osm-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  let calls = 0;
-  const service = new OsmService({ root, fetch: (async (url, init) => {
-    calls++; assert.equal(url, 'https://overpass-api.de/api/interpreter'); assert.equal(init?.method, 'POST');
-    const headers = new Headers(init?.headers);
-    assert.equal(headers.get('User-Agent'), 'IsometricWorld/1.0 (open-data region editor)');
-    assert.equal(headers.get('Accept'), 'application/json');
-    return Response.json(response([]));
-  }) as typeof fetch });
-  assert.throws(() => service.load([0, 0, 1, 1]), /limited/);
-  assert.throws(() => service.load([1, 1, 0, 0]), /bbox/);
-  await Promise.all([service.load([1, 1, 1.01, 1.01]), service.load([1, 1, 1.01, 1.01])]);
-  assert.equal(calls, 1);
-  for (const fetcher of [
-    async () => new Response('busy', { status: 429 }),
-    async () => new Response('{"elements":['),
-    async () => Response.json({ ...response([]), remark: 'timeout' }),
-    async () => { throw new Error('network'); },
-    async () => new Response('x'.repeat(20 * 1024 * 1024 + 1)),
-  ]) {
-    await assert.rejects(new OsmService({ root, fetch: fetcher as typeof fetch }).load([2, 2, 2.01, 2.01]));
-  }
+  const area: Area = { title: 'Sample', region: 'sample', bbox: [1, 1, 1.01, 1.01] };
+  const region: Region = { title: 'Sample', origin: { lat: 1, lon: 1, h: 0 }, headingDeg: 30, country: 'Test', municipalities: [], credits: [] };
+  useRegion('sample', region);
+  const dir = join(root, 'data/raw/sample');
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'coverage.json'), JSON.stringify(generationCoverage(area.bbox)));
+  const building = { type: 'way', id: 1, tags: { building: 'yes', height: '12' }, geometry: points };
+  for (const name of ['osm', 'roads', 'ground', 'items']) await writeFile(join(dir, `${name}.json`), JSON.stringify(response([building])));
+  const apiKey = process.env.OVERPASS_CH_API_KEY;
+  delete process.env.OVERPASS_CH_API_KEY;
+  t.after(() => { if (apiKey === undefined) delete process.env.OVERPASS_CH_API_KEY; else process.env.OVERPASS_CH_API_KEY = apiKey; });
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    requests++;
+    return Response.json(response([{ ...building, tags: { ...building.tags, height: '15' } }]));
+  });
+  const service = new OsmService({ root });
+  const result = await service.load('sample', area, region);
+  assert.equal(result.features.length, 1, 'features shared between datasets are deduplicated');
+  assert.equal(result.features[0].properties.tags.height, '15', 'explicit loading replaces previously cached data');
+  const firstRequests = requests;
+  assert.ok(firstRequests > 0);
+  await loadOsmData(dir, generationCoverage(area.bbox));
+  assert.equal(requests, firstRequests, 'builds reuse loaded data without downloading again');
+  assert.deepEqual(await service.load('sample', area, region), result);
+  assert.ok(requests > firstRequests, 'another explicit click downloads fresh data');
+  await assert.rejects(service.load('../escape', area, region), /Invalid area/);
+  await assert.rejects(service.load('sample', { ...area, bbox: [0, 0, 1, 1] }, region), /limited/);
+  await assert.rejects(service.load('sample', { ...area, bbox: [1, 1, 0, 0] }, region), /bbox/);
+  await writeFile(join(dir, 'osm.json'), JSON.stringify({ elements: [] }));
+  assert.deepEqual(await service.load('sample', area, region), result, 'an explicit load replaces a damaged cache');
 });

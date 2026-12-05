@@ -1,7 +1,8 @@
 import OpenSeadragon from "openseadragon";
 import type { BuildJob, BuildSnapshot, PaintMode } from "../server/builds.ts";
-import { paintTileAt, type PaintGrid } from "../../shared/src/paint-tiles.ts";
+import { paintTileAt, paintWindows, type PaintGrid } from "../../shared/src/paint-tiles.ts";
 import type { PaintStyle } from "../../pipeline/src/paint-style.ts";
+import type { CodexSeat } from '../server/codex-seat.ts';
 import { setupPreviewTooltip } from './preview-tooltip.ts';
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -42,6 +43,9 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
   let overlayKey = '';
   let previewHasGrid = false;
   const preview = get<HTMLDialogElement>("render-preview-dialog");
+  const styleDialog = get<HTMLDialogElement>('paint-style-dialog');
+  button('paint-style-panel').addEventListener('click', () => styleDialog.showModal());
+  button('close-paint-style').addEventListener('click', () => styleDialog.close());
 
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetch(`/api/editor/${path}`, init);
@@ -49,6 +53,27 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
     if (!response.ok) throw new Error(data.error || `Build request failed (${response.status})`);
     return data;
   }
+
+  let seatLoading = false;
+  async function refreshSeat() {
+    if (seatLoading) return;
+    seatLoading = true; button('refresh-codex-seat').disabled = true;
+    let text = 'Seat allowance · unavailable. Open the usage dashboard for current limits.';
+    try {
+      const seat = await request<CodexSeat>('codex-seat');
+      if (seat.limits.length) {
+        text = 'Seat allowance · ' + seat.limits.flatMap(limit => limit.windows.map(w => {
+          const duration = w.windowDurationMins === null ? 'window' : w.windowDurationMins >= 1440 ? `${w.windowDurationMins / 1440}d` : `${w.windowDurationMins / 60}h`;
+          return `${limit.name} ${duration}: ${(100 - w.usedPercent).toFixed(1)}% remaining${w.resetsAt ? `, resets ${new Date(w.resetsAt * 1000).toLocaleString()}` : ''}`;
+        })).join(' · ') + ` · checked ${new Date(seat.checkedAt).toLocaleTimeString()}`;
+      }
+    } catch { /* Account status must not block local painting. */ }
+    get('preview-codex-seat-status').textContent = text;
+    seatLoading = false; button('refresh-codex-seat').disabled = false;
+  }
+  button('refresh-codex-seat').addEventListener('click', () => void refreshSeat());
+  void refreshSeat();
+  window.setInterval(() => { if (state.active?.kind) void refreshSeat(); }, 60000);
 
   function update() {
     const current = context();
@@ -59,17 +84,12 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
     const ownBusy = starting || savingStyle || !!state.active;
     if (ownBusy !== active) { active = ownBusy; activeChanged(active); }
     const busy = ownBusy || !!current.externalBusy;
-    button("build-area").disabled = !current.area || current.dirty || !current.ready || !checked || busy;
-    button('refresh-osm').disabled = button('build-area').disabled;
-    button("build-area").textContent = starting ? "Starting build…" : job && !job.kind && (job.status === "failed" || job.status === "interrupted") ? job.refreshOsm ? 'Retry OSM refresh' : "Retry build" : "Build isometric preview";
+    button("build-area").textContent = starting ? "Starting build…" : job && !job.kind && (job.status === "failed" || job.status === "interrupted") ? "Retry build" : "Build isometric preview";
     button("view-render").hidden = !job?.previewUrl;
     if (job?.id !== modeJob && job?.mode) { mode = job.mode === 'test' ? 'tiles' : job.mode; modeJob = job.id; }
-    for (const id of ['paint-mode', 'preview-paint-mode']) {
-      get<HTMLSelectElement>(id).value = mode;
-      get<HTMLSelectElement>(id).disabled = busy;
-    }
-    get('paint-mode-field').hidden = !job?.previewUrl;
-    get('paint-style-panel').hidden = !job?.previewUrl;
+    get<HTMLSelectElement>('preview-paint-mode').value = mode;
+    get<HTMLSelectElement>('preview-paint-mode').disabled = busy;
+    get('paint-style-panel').hidden = !current.area;
     const style = state.style === undefined ? job?.style ?? null : state.style;
     const instructions = get<HTMLTextAreaElement>('painting-instructions');
     const suggestions = get<HTMLTextAreaElement>('painting-suggestions');
@@ -82,22 +102,37 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
       instructions.value = styleSaved;
       suggestions.value = suggestionsSaved;
     }
+    button("build-area").disabled = !current.area || current.dirty || styleDirty || !current.ready || !checked || busy;
+    button("build-area").title = styleDirty ? "Save local style instructions before building." : "Render the area using its saved style instructions.";
     instructions.disabled = busy;
     suggestions.disabled = busy;
     button('classify-area').disabled = !job?.previewUrl || current.dirty || styleDirty || !checked || busy;
     button('save-paint-style').disabled = !styleDirty || !instructions.value.trim() || current.dirty || !checked || busy;
-    get('paint-style-message').textContent = styleMessage || (styleDirty ? 'Save these instructions before painting.' : style ? style.suggestedCharacter === undefined ? 'Older profile: Analyze area style to add local-character suggestions.' : 'Observed guidance and unverified suggestions are saved for this area.' : 'Painting will analyze local style automatically.');
+    get('paint-style-message').textContent = styleMessage || (styleDirty ? 'Save these instructions before building or painting.' : style ? style.suggestedCharacter === undefined ? 'Older profile: Analyze area style to add local-character suggestions.' : 'Saved guidance and local-character suggestions will be used by the 3D building render and painting.' : 'Save instructions or analyze local style to customize the 3D buildings. Painting can also analyze style automatically.');
     get('paint-style-evidence').textContent = style?.evidence.length ? `Observed facts: ${style.evidence.join(' · ')}` : '';
     get('paint-style-constraints').textContent = `Geometry constraints: ${style?.geometryConstraints?.join(' · ') || 'Keep footprints, relative building heights, streets and vegetation positions unchanged; use city-specific roof forms.'}`;
     get('paint-style-unknowns').textContent = style?.uncertainties.length ? `Unknown: ${style.uncertainties.join(' · ')}` : '';
-    for (const id of ["paint-area", "paint-preview"]) {
-      button(id).hidden = !job?.previewUrl;
-      button(id).disabled = !current.area || current.dirty || styleDirty || !current.ready || !checked || busy;
-      if (mode === 'tiles' && id === 'paint-preview' && !selected.size) button(id).disabled = true;
-      button(id).textContent = mode === 'tiles' ? selected.size ? `Paint ${selected.size} selected tile${selected.size === 1 ? '' : 's'}` : 'Select tiles to paint' : mode === 'draft' ? 'Paint quick draft' : job?.kind === "paint" && (!job.mode || job.mode === 'final') ? "Resume painting" : "Paint preview";
-    }
+    const paint = button('paint-preview');
+    paint.hidden = !job?.previewUrl;
+    paint.disabled = !current.area || current.dirty || styleDirty || !current.ready || !checked || busy || mode === 'tiles' && !selected.size;
+    paint.textContent = mode === 'tiles' ? selected.size ? `Paint ${selected.size} selected tile${selected.size === 1 ? '' : 's'}` : 'Select tiles to paint' : mode === 'draft' ? 'Paint quick draft' : job?.kind === "paint" && (!job.mode || job.mode === 'final') ? "Resume painting" : "Paint preview";
+    // Output-only API reference checked 2026-11-14; token baseline is rounded from 7 tile runs.
+    const usdPerImage = 0.211, tokensPerImage = 45_000;
+    const estimate = job?.paintEstimate ?? (grid ? { tiles: grid.tiles.length, windows: paintWindows(grid.tiles).length } : undefined);
+    const images = mode === 'draft' ? 1 : mode === 'tiles' ? selected.size : estimate?.windows;
+    const scope = mode === 'final' && estimate ? `${images} windows across ${estimate.tiles} tiles`
+      : mode === 'tiles' ? `${images} selected tile${images === 1 ? '' : 's'}` : '1 draft image';
+    const price = images === undefined ? 'Paint estimate · build a raw preview to count the tiles.'
+      : `${mode === 'final' ? 'Full final' : 'Paint'} estimate · ${scope} · ~${(images * tokensPerImage).toLocaleString('en-US')} Codex tokens · ${(images * usdPerImage).toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 3 })} API output.`;
+    get('preview-paint-price').textContent = price;
+    get('preview-raw-price').textContent = `Raw · ${estimate ? `${estimate.tiles} tiles · ` : ''}no image generation · $0.00 image cost.`;
+    const usage = job?.codexUsage;
+    const used = usage ? `Job usage · ${(usage.inputTokens + usage.outputTokens).toLocaleString('en-US')} reported Codex tokens · ${usage.inputTokens.toLocaleString('en-US')} input (${usage.cachedInputTokens.toLocaleString('en-US')} cached) · ${usage.outputTokens.toLocaleString('en-US')} output.`
+      : job?.kind ? 'Job usage · waiting for Codex token reports. Updates when a turn finishes.' : 'Job usage · raw rendering uses no AI tokens.';
+    get('preview-codex-usage').textContent = used;
     const painting = job?.kind === "paint";
     const count = job?.progress ? ` · ${job.progress.completed}/${job.progress.total} ${job.mode === 'tiles' ? 'tiles' : 'windows'}` : "";
+    const paintingReady = `${job?.mode === 'draft' ? 'Draft area painting' : job?.mode === 'test' ? 'Style test patch' : job?.mode === 'tiles' ? 'Selected tile painting' : 'AI painting'} is ready${count}. Open it to pan and zoom.`;
     get('tile-selection-controls').hidden = mode !== 'tiles';
     get('tile-selection-count').textContent = `${selected.size} tile${selected.size === 1 ? '' : 's'} selected`;
     button('clear-paint-tiles').disabled = busy || !selected.size;
@@ -106,11 +141,13 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
       : state.active && state.active.area !== current.area ? `Building ${state.active.title}. One pipeline build runs at a time.`
       : !current.area ? "Select an area to build its raw isometric map."
       : current.dirty ? "Save your changes before building."
+      : styleDirty ? "Save local style instructions before building."
       : !checked ? "Checking local builds…"
-      : job?.status === "running" ? job.stage === 'classify' ? `Analyzing local architecture and vegetation for ${job.title}…` : painting ? `Painting ${job.title}${count}… You can reload this page; painting continues.` : job.refreshOsm ? `Refreshing OSM for ${job.title} · ${job.stage}… You can reload this page; the build continues.` : `Building ${job.title} · ${job.stage}… You can reload this page; the build continues.`
-      : job?.status === "succeeded" ? job.kind === 'classify' ? 'Local style is ready. Review the painting instructions before painting.' : painting ? `${job.mode === 'draft' ? 'Draft area painting' : job.mode === 'test' ? 'Style test patch' : job.mode === 'tiles' ? 'Selected tile painting' : 'AI painting'} is ready${count}. Open it to pan and zoom.` : job.refreshOsm ? 'Fresh OSM data and the raw preview are ready. Existing paintings are unchanged; re-analyze local style if needed.' : "Raw isometric preview is ready. Painting uses your Codex ChatGPT login and can take hours."
+      : job?.status === "running" ? job.stage === 'classify' ? `Analyzing local architecture and vegetation for ${job.title}…` : painting ? `Painting ${job.title}${count}… You can reload this page; painting continues.` : `Building ${job.title} · ${job.stage}… You can reload this page; the build continues.`
+      : job?.status === "succeeded" ? job.kind === 'classify' ? 'Local style is ready. Review the instructions before building or painting.' : painting ? paintingReady : "3D isometric preview is ready."
       : job?.status === "failed" || job?.status === "interrupted" ? `${painting ? "Painting" : "Build"} ${job.status === "interrupted" ? "interrupted" : "failed"}: ${job.message || "See the log for details."}`
       : "Fetch open data, build terrain and geometry, then render a raw preview. Start with a small area.");
+    get('build-status').hidden = painting && get('build-status').textContent === paintingReady;
     const displayed = job ?? state.active;
     get("build-stages").hidden = !displayed;
     for (const step of document.querySelectorAll<HTMLElement>("#build-stages [data-stage]")) {
@@ -213,9 +250,9 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
     };
   }
 
-  async function start(action: 'build' | 'refresh' | 'paint' | 'classify' = 'build') {
+  async function start(action: 'build' | 'paint' | 'classify' = 'build') {
     const current = context();
-    if (!current.area || current.dirty || current.externalBusy || active || starting || !checked || action === 'paint' && styleDirty) return;
+    if (!current.area || current.dirty || current.externalBusy || active || starting || !checked || (action === 'paint' || action === 'build') && styleDirty) return;
     if (action === 'paint' && mode === 'tiles' && !selected.size) { await openPreview(); return; }
     starting = true;
     generation++;
@@ -227,7 +264,7 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
     startArea = current.area;
     update();
     try {
-      const path = action === 'build' ? 'builds' : action === 'refresh' ? 'builds/refresh' : action === 'classify' ? 'builds/classify' : `builds/${mode === 'final' ? 'paint' : mode}`;
+      const path = action === 'build' ? 'builds' : action === 'classify' ? 'builds/classify' : `builds/${mode === 'final' ? 'paint' : mode}`;
       const job = await request<BuildJob>(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ area: current.area, revision: current.revision, ...(action === 'paint' && mode === 'tiles' ? { tiles: [...selected].map(key => { const [x, y] = key.split('_').map(Number); return { x, y }; }) } : {}) }) });
       state = { ...state, active: job.status === "running" ? job : null, job };
     } catch (e) { startError = e instanceof Error ? e.message : String(e); }
@@ -236,15 +273,12 @@ export function setupBuildPanel(context: () => { area: string | null; revision: 
     refresh();
   }
   button("build-area").addEventListener("click", () => {
-    const job = state.job?.area === context().area ? state.job : null;
-    void start(job?.refreshOsm && ['failed', 'interrupted'].includes(job.status) ? 'refresh' : 'build');
+    void start('build');
   });
-  button('refresh-osm').addEventListener('click', () => void start('refresh'));
-  button("paint-area").addEventListener("click", () => void start('paint'));
   button("paint-preview").addEventListener("click", () => void start('paint'));
   button('classify-area').addEventListener('click', () => void start('classify'));
-  for (const id of ['paint-mode', 'preview-paint-mode']) get<HTMLSelectElement>(id).addEventListener('change', () => {
-    mode = get<HTMLSelectElement>(id).value as typeof mode;
+  get<HTMLSelectElement>('preview-paint-mode').addEventListener('change', () => {
+    mode = get<HTMLSelectElement>('preview-paint-mode').value as typeof mode;
     update();
     if (mode === 'tiles' && preview.open && !previewHasGrid) void openPreview();
   });

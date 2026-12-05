@@ -10,12 +10,13 @@ import type { BuildManager } from '../server/builds.ts';
 import { EditorError } from '../server/store.ts';
 
 test('API requires loopback connections/Host, same-origin JSON writes and bounded exact shapes', async () => {
-  let writes = 0;
+  let writes = 0, seatReads = 0;
   const handler = createApi({
+    seatStatus: async () => { seatReads++; return { checkedAt: '2026-11-14T12:00:00Z', limits: [] }; },
     store: { snapshot: async () => ({ world: {}, revision: 'abc', locks: {} }), save: async () => { writes++; return { revision: 'new' }; } } as unknown as WorldStore,
     osm: { load: async () => ({ type: 'FeatureCollection', features: [] }) } as unknown as OsmService,
     search: { search: async (query: unknown) => [{ label: query, lat: 32.794, lon: 34.9896 }] } as unknown as PlaceSearch,
-    builds: { withSaveLock: async (save: () => Promise<unknown>) => save() } as unknown as BuildManager,
+    builds: { withSaveLock: async (save: () => Promise<unknown>) => save(), loadOsm: async (area: unknown, revision: unknown) => { assert.equal(area, 'sample'); assert.equal(revision, 'abc'); return { type: 'FeatureCollection', features: [] }; } } as unknown as BuildManager,
   });
   async function request(method = 'GET', body = '', headers: Record<string, string> = {}, url = '/api/editor/world', remoteAddress = '127.0.0.1') {
     const req = Object.assign(Readable.from([Buffer.from(body)]), {
@@ -28,6 +29,11 @@ test('API requires loopback connections/Host, same-origin JSON writes and bounde
   }
   const put = (body: string, headers = {}) => request('PUT', body, { origin: 'http://127.0.0.1:4322', 'content-type': 'application/json', ...headers });
   assert.equal((await request()).status, 200);
+  assert.equal((await request('GET', '', {}, '/api/editor/codex-seat')).status, 200);
+  assert.equal((await request('GET', '', {}, '/api/editor/codex-seat')).status, 200);
+  assert.equal(seatReads, 1, 'seat reads are cached for one minute');
+  assert.equal((await request('GET', '', {}, '/api/editor/codex-seat?token=x')).status, 400);
+  assert.equal((await request('GET', '', { origin: 'https://evil.example' }, '/api/editor/codex-seat')).status, 403);
   assert.equal((await request('GET', '', {}, '/api/editor/world', '192.168.1.2')).status, 403);
   assert.equal((await request('GET', '', { host: 'evil.example' })).status, 403);
   assert.equal((await request('GET', '', { host: '127.0.0.1:1' })).status, 403);
@@ -41,7 +47,8 @@ test('API requires loopback connections/Host, same-origin JSON writes and bounde
   assert.equal(writes, 0);
   assert.equal((await put('{"world":{},"revision":"abc"}')).status, 200);
   assert.equal(writes, 1);
-  assert.equal((await request('POST', '{"bbox":[1,1,1.01,1.01]}', { origin: 'http://127.0.0.1:4322', 'content-type': 'application/json' }, '/api/editor/osm')).status, 200);
+  assert.equal((await request('POST', '{"area":"sample","revision":"abc"}', { origin: 'http://127.0.0.1:4322', 'content-type': 'application/json' }, '/api/editor/osm')).status, 200);
+  assert.equal((await request('POST', '{"bbox":[1,1,1.01,1.01]}', { origin: 'http://127.0.0.1:4322', 'content-type': 'application/json' }, '/api/editor/osm')).status, 400, 'OSM loading requires a saved area and revision');
   assert.equal((await request('GET', '', {}, '/api/editor/unknown')).status, 404);
   const searchHeaders = { origin: 'http://127.0.0.1:4322', 'content-type': 'application/json' };
   const search = await request('POST', '{"query":"Haifa"}', searchHeaders, '/api/editor/search');

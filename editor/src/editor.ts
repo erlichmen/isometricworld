@@ -138,6 +138,7 @@ function updateState() {
   button("save").disabled = saving || buildActive || !dirty();
   button("reload").disabled = saving;
   for (const id of ["new-region", "new-area", "new-city", "draw-area", "place-city"]) button(id).disabled = !world || buildActive;
+  button("load-osm").disabled = selection?.kind !== "area" || osmBusy || buildActive || saving || dirty();
   buildPanel.update();
   publicationPanel.update();
 }
@@ -167,6 +168,7 @@ function changeSelection(next: Selection) {
   renderProperties();
   renderMap();
   fitSelection();
+  button("load-osm").disabled = selection?.kind !== "area" || osmBusy || buildActive || saving || dirty();
   buildPanel.update();
   publicationPanel.update();
   void buildPanel.refresh();
@@ -198,9 +200,9 @@ function renderNavigation() {
   }
   get("map-title").textContent = region.title;
   const area = selection.kind === "area" ? world.areas[selection.id] : undefined;
-  button("load-osm").disabled = !area || osmBusy;
+  button("load-osm").disabled = !area || osmBusy || buildActive || saving || dirty();
   if (!osmData && !osmBusy) get("osm-status").textContent = area
-    ? `Inspect ${area.title}. Loads a bounded open-data snapshot; large areas need a smaller patch.`
+    ? `Inspect ${area.title}. Uses the same saved OSM data as preview builds. Save changes before loading; large areas need a smaller patch.`
     : "Choose an area to inspect buildings, streets and natural features.";
 }
 
@@ -239,6 +241,7 @@ function renderProperties() {
   const item = selectedItem();
   get("item-kind").textContent = selection.kind.toUpperCase();
   get("item-title").textContent = item.title;
+  button('zoom-area').hidden = selection.kind !== 'area';
   get("item-description").textContent = selection.kind === "region" ? "One camera. A continuous world." : selection.kind === "area" ? "A rectangular patch to fetch, render and paint." : "A named opening view into the region.";
   form.replaceChildren();
   form.inert = buildActive;
@@ -275,10 +278,6 @@ function renderProperties() {
     const bounds = section("GEOGRAPHIC BOUNDS");
     bounds.append(row(field("South", "south", a.bbox[0], { min: -90, max: 90 }), field("West", "west", a.bbox[1], { min: -180, max: 180 })), row(field("North", "north", a.bbox[2], { min: -90, max: 90 }), field("East", "east", a.bbox[3], { min: -180, max: 180 })));
     bounds.append(make("p", "The solid outline is your selected coverage. The faint dashed ghost adds the surroundings needed for the angled map and its soft edge. Drag the corner handles to resize; changes stay in your draft until saved.", "muted"));
-    const zoom = make("button", "Zoom to this area", "outline full");
-    zoom.type = "button";
-    zoom.addEventListener("click", fitSelection);
-    bounds.append(zoom);
   } else {
     const city = item as City;
     const view = section("OPENING VIEW");
@@ -444,6 +443,7 @@ map.on("mousemove", e => { get("coordinates").textContent = `${e.latlng.lat.toFi
 button("cancel-tool").addEventListener("click", cancelTool);
 document.addEventListener("keydown", e => { if (e.key === "Escape") cancelTool(); });
 button("fit").addEventListener("click", fitRegion);
+button('zoom-area').addEventListener('click', fitSelection);
 regionSelect.addEventListener("change", () => changeSelection({ kind: "region", id: regionSelect.value }));
 window.addEventListener("beforeunload", e => { if (dirty()) { e.preventDefault(); e.returnValue = ""; } });
 document.querySelector<HTMLAnchorElement>(".brand")!.addEventListener("click", e => {
@@ -487,12 +487,11 @@ createForm.addEventListener("submit", event => {
 
 function clearOsm() {
   osmGeneration++;
-  osmBusy = false;
   osmData = undefined;
   osmBounds = "";
   osmLayers.clearLayers();
   button("load-osm").textContent = "Load area OSM ↓";
-  button("load-osm").disabled = selection?.kind !== "area";
+  button("load-osm").disabled = selection?.kind !== "area" || osmBusy || buildActive || dirty();
   get("feature-title").textContent = "A closer look";
   get("feature-picker").hidden = true;
   get<HTMLSelectElement>("feature-select").replaceChildren(new Option("Choose a feature…", ""));
@@ -547,19 +546,24 @@ function renderOsm() {
 }
 for (const input of document.querySelectorAll<HTMLInputElement>(".layer-toggles input")) input.addEventListener("change", renderOsm);
 button("load-osm").addEventListener("click", async () => {
-  if (selection.kind !== "area" || osmBusy) return;
+  if (selection.kind !== "area" || osmBusy || buildActive || saving || dirty()) return;
   const area = world.areas[selection.id];
   if (!validBounds(area.bbox)) { notice("Set a valid area rectangle before loading OSM."); return; }
   clearOsm();
   const generation = osmGeneration;
   osmBusy = true;
+  buildActive = true;
+  updateState();
+  form.inert = true;
+  cancelTool();
+  renderMap();
   osmBounds = JSON.stringify(area.bbox);
   button("load-osm").disabled = true;
   button("load-osm").textContent = "Loading…";
-  get("osm-status").textContent = `Fetching open data for ${area.title}…`;
+  get("osm-status").textContent = `Downloading fresh OSM data for ${area.title}…`;
   notice();
   try {
-    const result = await api<FeatureCollection>("osm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bbox: area.bbox }) });
+    const result = await api<FeatureCollection>("osm", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ area: selection.id, revision: snapshot.revision }) });
     if (generation !== osmGeneration || osmBounds !== JSON.stringify(area.bbox)) return;
     osmData = result;
     const choices = result.features.map((feature, index) => new Option(feature.properties.tags.name || `${feature.properties.osmType} ${feature.properties.osmId}`, String(index)));
@@ -571,7 +575,14 @@ button("load-osm").addEventListener("click", async () => {
   } catch (error) {
     if (generation === osmGeneration) get("osm-status").textContent = String(error instanceof Error ? error.message : error);
   } finally {
-    if (generation === osmGeneration) { osmBusy = false; button("load-osm").disabled = false; button("load-osm").textContent = "Load area OSM ↓"; }
+    const status = get('osm-status').textContent;
+    osmBusy = false;
+    buildActive = pipelineActive || publicationActive || osmBusy;
+    button("load-osm").textContent = "Load area OSM ↓";
+    updateState();
+    form.inert = buildActive;
+    renderMap();
+    if (generation === osmGeneration) get('osm-status').textContent = status;
   }
 });
 
@@ -618,10 +629,10 @@ button("save").addEventListener("click", async () => {
 });
 
 const buildPanel = setupBuildPanel(
-  () => ({ area: selection?.kind === "area" ? selection.id : null, revision: snapshot?.revision ?? "", dirty: dirty(), ready: !!world, externalBusy: publicationActive }),
+  () => ({ area: selection?.kind === "area" ? selection.id : null, revision: snapshot?.revision ?? "", dirty: dirty(), ready: !!world, externalBusy: publicationActive || osmBusy }),
   active => {
     pipelineActive = active;
-    buildActive = pipelineActive || publicationActive;
+    buildActive = pipelineActive || publicationActive || osmBusy;
     updateState();
     form.inert = buildActive;
     if (!world) return;
@@ -637,8 +648,8 @@ const buildPanel = setupBuildPanel(
 );
 
 const publicationPanel = setupPublicationPanel(
-  () => ({ region: world ? regionId : null, revision: snapshot?.revision ?? '', dirty: dirty(), ready: !!world, buildBusy: pipelineActive }),
-  active => { publicationActive = active; buildActive = pipelineActive || publicationActive; updateState(); form.inert = buildActive; if (world) { cancelTool(); renderMap(); } },
+  () => ({ region: world ? regionId : null, revision: snapshot?.revision ?? '', dirty: dirty(), ready: !!world, buildBusy: pipelineActive || osmBusy }),
+  active => { publicationActive = active; buildActive = pipelineActive || publicationActive || osmBusy; updateState(); form.inert = buildActive; if (world) { cancelTool(); renderMap(); } },
 );
 
 new ResizeObserver(() => map.invalidateSize()).observe(get("map"));

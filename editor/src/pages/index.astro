@@ -54,7 +54,7 @@ import "../style.css";
           <div id="coordinates" class="coordinates">WGS84 · latitude / longitude</div>
         </div>
         <div class="osm-panel">
-          <div class="osm-heading"><div><span class="eyebrow">OPEN DATA</span><h3>Explore the source</h3></div><button id="load-osm" class="primary" disabled>Load area OSM <span aria-hidden="true">↓</span></button></div>
+          <div class="osm-heading"><div><span class="eyebrow">OPEN DATA</span><h3>Explore the source</h3></div><button id="load-osm" class="primary" title="Download fresh OpenStreetMap data for the saved area. Data stays cached for inspection and preview builds until you load it again." disabled>Load area OSM <span aria-hidden="true">↓</span></button></div>
           <p id="osm-status" class="muted" role="status" aria-live="polite">Choose an area to inspect buildings, streets and natural features.</p>
           <div class="layer-toggles" aria-label="OSM layers">
             <label><input type="checkbox" value="buildings" checked /><span class="layer-key buildings"></span>Buildings</label>
@@ -63,24 +63,25 @@ import "../style.css";
             <label><input type="checkbox" value="water" checked /><span class="layer-key water"></span>Water</label>
             <label><input type="checkbox" value="boundaries" checked /><span class="layer-key boundaries"></span>Boundaries</label>
           </div>
-          <p class="source-note">OpenStreetMap background · Search by <a href="https://photon.komoot.io/" target="_blank" rel="noopener">Photon</a> · load area OSM to inspect individual features</p>
+          <p class="source-note">OpenStreetMap background · Search by <a href="https://photon.komoot.io/" target="_blank" rel="noopener">Photon</a> · shared OSM data stays cached until you press Load area OSM again</p>
         </div>
       </section>
       <aside class="inspector" aria-label="Properties and OSM inspector">
         <div class="inspector-heading"><span class="eyebrow">PROPERTIES</span><span id="item-kind" class="badge">REGION</span></div>
-        <h2 id="item-title">Select a place</h2>
-        <p id="item-description" class="muted"></p>
-        <p id="lock-note" class="lock-note" hidden></p>
-        <form id="properties" autocomplete="off"></form>
+        <div class="place-heading"><h2 id="item-title">Select a place</h2><button id="zoom-area" class="icon-button" type="button" aria-label="Zoom to this area" title="Zoom to this area" hidden><span aria-hidden="true">⌖</span></button></div>
+        <details id="place-details">
+          <summary class="badge">Details</summary>
+          <p id="item-description" class="muted"></p>
+          <p id="lock-note" class="lock-note" hidden></p>
+          <form id="properties" autocomplete="off"></form>
+          <button id="paint-style-panel" class="outline full" aria-haspopup="dialog" aria-controls="paint-style-dialog" hidden>Local painting style</button>
+        </details>
         <section class="build-panel" aria-label="Build isometric map">
           <span class="eyebrow">ISOMETRIC MAP</span>
           <h3>Build a preview</h3>
           <p id="build-status" class="muted" role="status" aria-live="polite">Select an area to build its raw isometric map.</p>
           <ol id="build-stages" aria-label="Build stages" hidden><li data-stage="fetch">Data</li><li data-stage="ground">Terrain</li><li data-stage="scene">Scene</li><li data-stage="render">Render</li><li data-stage="classify" hidden>Local style</li><li data-stage="paint" hidden>AI paint</li><li data-stage="preview">Preview</li></ol>
-          <details id="paint-style-panel" hidden><summary>Local painting style</summary><p class="muted">Review observed facts separately from suggested local character. Suggestions are unverified appearance guidance; geometry stays fixed.</p><button id="classify-area" class="outline full">Analyze area style</button><label class="field">Painting instructions<textarea id="painting-instructions" rows="5" maxlength="8000" placeholder="Guidance from observed data and your edits."></textarea></label><label class="field">Suggested local character · unverified<textarea id="painting-suggestions" rows="4" maxlength="4000" placeholder="Plausible local materials, colours and vegetation for review."></textarea></label><button id="save-paint-style" class="outline full" disabled>Save painting instructions</button><p id="paint-style-message" class="muted" role="status"></p><p id="paint-style-evidence" class="muted"></p><p id="paint-style-constraints" class="muted"></p><p id="paint-style-unknowns" class="muted"></p></details>
-          <label id="paint-mode-field" class="field" hidden>Painting mode<select id="paint-mode"><option value="draft">Quick area draft · one overview</option><option value="tiles">Selected tiles · detailed previews</option><option value="final">Final · tiled painting</option></select></label>
-          <div class="build-actions"><button id="build-area" class="primary full" disabled>Build isometric preview</button><button id="refresh-osm" class="outline full" disabled>Refresh OSM data</button><button id="paint-area" class="primary full" hidden>Paint preview</button><button id="view-render" class="outline full" hidden>View preview</button></div>
-          <p class="muted">Refresh OSM downloads fresh buildings, trees, roads and ground, then rebuilds the raw preview. Saved paintings stay unchanged.</p>
+          <div class="build-actions"><button id="build-area" class="primary full" disabled>Build isometric preview</button><button id="view-render" class="outline full" hidden>View preview</button></div>
           <details id="build-log-details" hidden><summary>Build log</summary><pre id="build-log" tabindex="0" aria-label="Build output">No build output yet.</pre></details>
         </section>
         <section class="build-panel" aria-label="Region publication">
@@ -94,6 +95,18 @@ import "../style.css";
         <section class="feature-section" aria-label="OSM feature inspector"><span class="eyebrow">FEATURE INSPECTOR</span><h3 id="feature-title">A closer look</h3><label id="feature-picker" class="field" hidden>Inspect a feature<select id="feature-select"><option value="">Choose a feature…</option></select></label><div id="feature-details"><p class="muted">Load OSM data and click a feature to see its original tags.</p></div></section>
       </aside>
     </main>
+    <dialog id="paint-style-dialog" aria-labelledby="paint-style-title">
+      <div class="render-dialog-heading"><h2 id="paint-style-title">Local painting style</h2><button id="close-paint-style" class="outline" type="button" aria-label="Close painting style">Close</button></div>
+      <p class="muted">Saved instructions and local-character suggestions guide the 3D buildings as well as painting. Review inferred materials and colours; mapped footprints and heights stay fixed. Unsupported details appear in the build log.</p>
+      <button id="classify-area" class="outline full">Analyze area style</button>
+      <label class="field">Painting instructions<textarea id="painting-instructions" rows="5" maxlength="8000" placeholder="Guidance from observed data and your edits."></textarea></label>
+      <label class="field">Suggested local character · unverified<textarea id="painting-suggestions" rows="4" maxlength="4000" placeholder="Plausible local materials, colours and vegetation for review."></textarea></label>
+      <button id="save-paint-style" class="outline full" disabled>Save painting instructions</button>
+      <p id="paint-style-message" class="muted" role="status"></p>
+      <p id="paint-style-evidence" class="muted"></p>
+      <p id="paint-style-constraints" class="muted"></p>
+      <p id="paint-style-unknowns" class="muted"></p>
+    </dialog>
     <dialog id="create-dialog" aria-labelledby="create-title">
       <form id="create-form">
         <span class="eyebrow">ADD TO YOUR WORLD</span><h2 id="create-title">New region</h2>
@@ -109,6 +122,13 @@ import "../style.css";
       <p id="render-preview-status" role="status"></p>
       <progress id="render-paint-progress" aria-label="Painting windows completed" hidden></progress>
       <label class="field">Painting mode<select id="preview-paint-mode"><option value="draft">Quick area draft · one overview</option><option value="tiles">Selected tiles · detailed previews</option><option value="final">Final · tiled painting</option></select></label>
+      <p id="preview-codex-usage" class="muted" role="status" aria-live="polite"></p>
+      <p id="preview-codex-seat-status" class="muted" role="status">Seat allowance · checking…</p>
+      <button id="refresh-codex-seat" class="outline">Refresh seat status</button>
+      <a class="muted" href="https://chatgpt.com/codex/settings/usage" target="_blank" rel="noopener">Open usage dashboard</a>
+      <p id="preview-paint-price" class="muted" role="status" aria-live="polite"></p>
+      <p id="preview-raw-price" class="muted">Raw · 0 AI tokens · $0.00 AI cost.</p>
+      <details><summary>Estimate basis</summary><p class="muted">~45k Codex tokens/image from 7 tile runs; draft/final usage may vary. <a href="https://developers.openai.com/api/docs/guides/image-generation#historical-output-costs" target="_blank" rel="noopener">USD reference</a>: GPT-Image-2 high 1024×1024 output, $0.211/image, checked 14 Nov 2026. Not a seat-quota measurement. Inputs, style analysis and retries excluded; saved windows may reduce final cost.</p></details>
       <div id="tile-selection-controls" hidden><span id="tile-selection-count" role="status" aria-live="polite">0 tiles selected</span> <button id="clear-paint-tiles" class="outline">Clear selection</button><p class="muted">Click tiles to toggle selection. Drag to pan, scroll to zoom. Use Tab and Enter to select with the keyboard.</p></div>
       <button id="paint-preview" class="primary">Paint preview</button>
       <details id="render-paint-details" hidden><summary>Painting log</summary><pre id="render-paint-log"></pre></details>

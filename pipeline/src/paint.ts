@@ -26,7 +26,9 @@ import { paintPrompt } from "./paint-prompt.ts";
 import { validatePaintStyle, type PaintStyle } from "./paint-style.ts";
 import { withPaintedSigns } from './paint-signs.ts';
 
-const WIN = 1024, OVERLAP = 128, STRIDE = WIN - OVERLAP, T = CAMERA.tile;
+import { paintWindows, PAINT_WINDOW as WIN, PAINT_STRIDE as STRIDE } from '../../shared/src/paint-tiles.ts';
+
+const OVERLAP = WIN - STRIDE, T = CAMERA.tile;
 /** Blend band in the middle of each overlap; outside it a window's own pixels win outright. */
 const FEATHER = 64;
 const STYLE = join(PIPELINE, "style", "reference.png");
@@ -115,14 +117,7 @@ async function windowGround(x: number, y: number) {
 }
 
 function windows(): Array<[number, number]> {
-  const out = new Set<string>();
-  for (const k of tileSet) {
-    const [tx, ty] = k.split("_").map(Number);
-    for (let j = Math.floor((ty * T - WIN) / STRIDE) + 1; j * STRIDE < (ty + 1) * T; j++)
-      for (let i = Math.floor((tx * T - WIN) / STRIDE) + 1; i * STRIDE < (tx + 1) * T; i++)
-        out.add(`${i}_${j}`);
-  }
-  return [...out].map((s) => s.split("_").map(Number) as [number, number]);
+  return paintWindows(manifest.tiles, T);
 }
 
 async function composeInput(i: number, j: number, file: string, heightFile: string) {

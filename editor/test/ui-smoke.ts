@@ -30,7 +30,6 @@ try {
   const latestBuilds = new Map<string, BuildJob>();
   const styles = new Map<string, PaintStyle>();
   let buildStarts = 0;
-  let refreshStarts = 0;
   let paintStarts = 0;
   let previewRequests = 0;
   let previewTileRequests = 0;
@@ -62,6 +61,9 @@ try {
   const previewImage = await sharp({ create: { width: 2048, height: 1024, channels: 3, background: "#8b9b7e" } }).webp().toBuffer();
   const copernicus = "© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved";
   let publications: PublicationSnapshot = { active: null, job: null }, publishStarts = 0;
+  await page.route('**/api/editor/codex-seat', async route => {
+    await route.fulfill({ json: { checkedAt: '2026-11-14T12:00:00Z', limits: [{ name: 'codex', windows: [{ usedPercent: 25, windowDurationMins: 10080, resetsAt: 1794985429 }] }] } });
+  });
   await page.route('**/api/editor/publications**', async route => {
     const action = new URL(route.request().url()).pathname.split('/').at(-1);
     if (route.request().method() === 'GET') { await route.fulfill({ json: publications }); return; }
@@ -141,7 +143,7 @@ try {
     if (action === 'paint' || action === 'draft' || action === 'tiles') {
       paintStarts++;
       const previous = latestBuilds.get(body.area)!;
-      activeBuild = { ...previous, previewDziUrl: undefined, previewGrid: undefined, id: action === 'paint' ? '22222222-2222-4222-8222-222222222222' : action === 'draft' ? '44444444-4444-4444-8444-444444444444' : '55555555-5555-4555-8555-555555555555', kind: 'paint', mode: action === 'paint' ? 'final' : action, style: styles.get(body.area), status: 'running', stage: 'paint', completedStages: ['classify'], progress: { completed: 0, total: action === 'paint' ? 4 : 1 }, previewVersion: 1, previewUrl: '/api/editor/builds/22222222-2222-4222-8222-222222222222/preview.webp', credits: [...previous.credits, 'Painted with AI'] };
+      activeBuild = { ...previous, codexUsage: undefined, previewDziUrl: undefined, previewGrid: undefined, id: action === 'paint' ? '22222222-2222-4222-8222-222222222222' : action === 'draft' ? '44444444-4444-4444-8444-444444444444' : '55555555-5555-4555-8555-555555555555', kind: 'paint', mode: action === 'paint' ? 'final' : action, style: styles.get(body.area), status: 'running', stage: 'paint', completedStages: ['classify'], progress: { completed: 0, total: action === 'paint' ? 4 : 1 }, previewVersion: 1, previewUrl: '/api/editor/builds/22222222-2222-4222-8222-222222222222/preview.webp', credits: [...previous.credits, 'Painted with AI'] };
       if (action === 'tiles') {
         assert.deepEqual(body.tiles, [{x:-1,y:2}]);
         activeBuild.mode = 'tiles'; activeBuild.tiles = body.tiles;
@@ -151,8 +153,8 @@ try {
       latestBuilds.set(body.area, activeBuild);
       await route.fulfill({ status: 202, json: activeBuild }); return;
     }
-    if (action === 'refresh') refreshStarts++; else buildStarts++;
-    activeBuild = { id: "11111111-1111-4111-8111-111111111111", area: body.area, region: current.world.areas[body.area].region, title: current.world.areas[body.area].title, ...(action === 'refresh' ? { refreshOsm: true } : {}), status: "running", stage: "fetch", completedStages: [], startedAt: new Date().toISOString(), log: "Fetching open data…", credits: ["© OpenStreetMap contributors", copernicus] };
+    buildStarts++;
+    activeBuild = { id: "11111111-1111-4111-8111-111111111111", area: body.area, region: current.world.areas[body.area].region, title: current.world.areas[body.area].title, status: "running", stage: "fetch", completedStages: [], startedAt: new Date().toISOString(), log: "Fetching open data…", credits: ["© OpenStreetMap contributors", copernicus] };
     latestBuilds.set(body.area, activeBuild);
     await route.fulfill({ status: 202, json: activeBuild });
   });
@@ -186,7 +188,16 @@ try {
     }
   });
   let failOsm = false;
+  let holdOsm = false;
+  let releaseOsm: (() => void) | undefined;
+  let osmRequests = 0;
   await page.route("**/api/editor/osm", async route => {
+    osmRequests++;
+    const body = route.request().postDataJSON(), current = await store.snapshot();
+    assert.deepEqual(Object.keys(body).sort(), ['area', 'revision']);
+    assert.equal(body.revision, current.revision);
+    assert.ok(current.world.areas[body.area]);
+    if (holdOsm) await new Promise<void>(resolve => { releaseOsm = resolve; });
     if (failOsm) { await route.fulfill({ status: 502, json: { error: "Test upstream unavailable. Retry later." } }); return; }
     await route.fulfill({ json: { type: "FeatureCollection", features: [
       { type: "Feature", geometry: { type: "Point", coordinates: [34.775, 32.064] }, properties: { osmType: "node", osmId: 1, category: "trees", tags: { natural: "tree", name: "Test tree" } } },
@@ -198,9 +209,15 @@ try {
   await page.getByText("Live build updates disconnected. Reconnecting…", { exact: true }).waitFor();
   await page.getByText("Select an area to build its raw isometric map.", { exact: true }).waitFor();
   assert.ok(eventRequests >= 2, "an initial HTTP500 must recover even when EventSource closes permanently");
+  assert.equal(await page.locator('#properties').isHidden(), true, 'details start collapsed');
+  assert.equal(await page.locator('#build-area').isVisible(), true, 'build actions stay outside collapsed details');
+  await page.locator('#place-details summary').focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('#properties').isVisible(), true, 'details chip expands with the keyboard');
   for (const value of ['invalid JSON', JSON.stringify({ kind: 'area', id: 'missing-draft' }), JSON.stringify({ kind: '__proto__', id: 'constructor' })]) {
     await page.evaluate(value => localStorage.setItem('isometric-world-editor-selection', value), value);
     await page.reload();
+    await page.locator('#place-details summary').click();
     await page.getByText('All changes saved', { exact: true }).waitFor();
     assert.equal(await page.locator('#properties input[name="id"]').inputValue(), WORLD.cities[WORLD.defaultCity].region, 'invalid or missing selections fall back to the default region');
   }
@@ -220,6 +237,7 @@ try {
   assert.match(await page.locator('#publication-summary').textContent() ?? '', /R2 region: israel-center · 100 files/);
   assert.doesNotMatch(await page.locator('#publication-summary').textContent() ?? '', /20,000|25 MiB/);
   await page.reload();
+  await page.locator('#place-details summary').click();
   await page.waitForFunction(() => !(document.querySelector('#preview-publication') as HTMLButtonElement).disabled);
   const popupReady = page.waitForEvent('popup');
   await page.locator('#preview-publication').click();
@@ -234,6 +252,7 @@ try {
   assert.equal(await page.locator('#copy-publication-link').isVisible(), true);
   assert.equal(publishStarts, 2);
   publications = { active: null, job: null }; await page.reload();
+  await page.locator('#place-details summary').click();
   await page.getByText('All changes saved', { exact: true }).waitFor();
   assert.ok(tileRequests > 0, "the geographic workspace must load its background map");
   assert.equal(await page.getByRole("link", { name: "© OpenStreetMap contributors", exact: true }).isVisible(), true);
@@ -265,6 +284,7 @@ try {
   assert.equal(await page.getByRole("spinbutton", { name: "Origin latitude", exact: true }).isDisabled(), true);
   await page.getByRole("button", { name: "⊙ Tel Aviv-Yafo tel-aviv-yafo", exact: true }).click();
   await page.reload();
+  await page.locator('#place-details summary').click();
   await page.getByText("All changes saved", { exact: true }).waitFor();
   assert.equal(await page.locator('#properties input[name="id"]').inputValue(), 'tel-aviv-yafo', 'city selection survives refresh');
   assert.equal(await page.locator('#item-kind').textContent(), 'CITY');
@@ -309,10 +329,20 @@ try {
 
   // Restore the fixture area through its numeric fields before loading known test geometry.
   for (const [name, value] of Object.entries({ south: "32.0605", west: "34.7705", north: "32.0675", east: "34.7795" })) await page.locator(`#properties input[name="${name}"]`).fill(value);
+  if (await page.locator('#save').isEnabled()) {
+    assert.equal(await page.locator('#load-osm').isDisabled(), true, 'save the area before loading shared sources');
+    await page.locator('#save').click();
+    await page.getByText('All changes saved', { exact: true }).waitFor();
+  }
   await page.locator("#load-osm").click();
   await page.getByText("2 features loaded", { exact: false }).waitFor();
   // The fixture building and tree sit at the centre of these known bounds.
+  await page.locator('#place-details summary').click();
+  assert.equal(await page.locator('#properties').isHidden(), true);
+  assert.equal(await page.locator('#zoom-area').isVisible(), true, 'zoom stays next to the area name when details are collapsed');
+  assert.equal(await page.locator('.place-heading #item-title + #zoom-area').count(), 1);
   await page.getByRole("button", { name: "Zoom to this area" }).click();
+  await page.locator('#place-details summary').click();
   await page.waitForTimeout(300);
   const mapBox = await page.locator("#map").boundingBox();
   assert.ok(mapBox);
@@ -364,19 +394,29 @@ try {
   assert.equal(saved.world.areas["editor-test-patch"].region, "editor-test-region");
   assert.equal(saved.world.cities["editor-test-city"].widthM, 4200);
   await page.reload();
+  await page.locator('#place-details summary').click();
   await page.getByText("All changes saved", { exact: true }).waitFor();
   assert.equal(await page.getByRole('combobox', { name: 'Current region' }).inputValue(), 'editor-test-region');
   assert.equal(await page.locator('#properties input[name="id"]').inputValue(), 'editor-test-city');
   await page.locator('#region-item button').click();
   await page.reload();
+  await page.locator('#place-details summary').click();
   await page.getByText('All changes saved', { exact: true }).waitFor();
   assert.equal(await page.locator('#properties input[name="id"]').inputValue(), 'editor-test-region', 'region selection survives refresh');
   assert.equal(await page.locator('#properties input[name="heading"]').inputValue(), "35");
   await page.getByRole("button", { name: "▱ Editor Test Patch editor-test-patch", exact: true }).click();
   await page.waitForFunction(() => !(document.querySelector("#build-area") as HTMLButtonElement).disabled);
+  await page.locator('#paint-style-panel').waitFor({ state: 'visible' });
+  await page.locator('#paint-style-panel').click();
+  await page.getByRole('dialog', { name: 'Local painting style', exact: true }).waitFor();
+  assert.equal(await page.locator('#classify-area').isDisabled(), true, 'analysis still needs a rendered preview');
+  assert.equal(await page.locator('#painting-instructions').isEnabled(), true, 'area instructions can be edited before the first build');
+  await page.keyboard.press('Escape');
+
   await page.locator('#properties input[name="title"]').fill("Unsaved build title");
   assert.equal(await page.locator("#build-area").isDisabled(), true, "builds require saved inputs");
-  assert.equal(await page.locator('#refresh-osm').isDisabled(), true, 'refresh requires a saved area');
+  assert.equal(await page.locator('#load-osm').isDisabled(), true, 'loading requires a saved area');
+  assert.equal(await page.locator('#refresh-osm').count(), 0, 'there is only one OSM load action');
   await page.locator('#properties input[name="title"]').fill("Editor Test Patch");
   await page.getByRole("button", { name: "Build isometric preview", exact: true }).click();
   await page.getByText("Building Editor Test Patch · fetch… You can reload this page; the build continues.", { exact: true }).waitFor();
@@ -391,6 +431,7 @@ try {
   pushBuildUpdates();
   await page.getByText("Building Editor Test Patch · render… You can reload this page; the build continues.", { exact: true }).waitFor();
   await page.reload();
+  await page.locator('#place-details summary').click();
   await page.getByText("Building Editor Test Patch · render… You can reload this page; the build continues.", { exact: true }).waitFor();
   assert.equal(buildStarts, 1, "reloading must attach to the job without launching another");
   assert.equal(await page.locator('#properties input[name="id"]').inputValue(), 'editor-test-patch', 'area selection survives refresh');
@@ -417,10 +458,21 @@ try {
   secondBuild.completedStages = ["fetch", "ground", "scene", "render", "preview"];
   secondBuild.previewUrl = "/api/editor/builds/11111111-1111-4111-8111-111111111111/preview.webp";
   secondBuild.previewDziUrl = '/api/editor/builds/11111111-1111-4111-8111-111111111111/preview.dzi';
+  secondBuild.paintEstimate = { tiles: 2, windows: 8 };
   secondBuild.previewGrid = { tiles: [{x:-1,y:2},{x:0,y:2}], minX:-1,minY:2,tilePixels:2560,sourceKey:'a'.repeat(64) };
   activeBuild = null;
   pushBuildUpdates();
-  await page.locator('#paint-style-panel summary').click();
+  assert.equal(await page.locator('#paint-style-dialog').isHidden(), true);
+  assert.equal(await page.locator('#place-details #paint-style-panel').count(), 1, 'local painting style belongs to Details');
+  await page.locator('#place-details summary').click();
+  assert.equal(await page.locator('#paint-style-panel').isVisible(), false, 'collapsing Details hides the style button');
+  await page.locator('#place-details summary').click();
+  await page.locator('#paint-style-panel').click();
+  await page.getByRole('dialog', { name: 'Local painting style', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#paint-style-dialog').isHidden(), true, 'style dialog supports Escape');
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'paint-style-panel', 'closing restores focus to the style button');
+  await page.locator('#paint-style-panel').click();
   await page.locator('#classify-area').click();
   await page.getByText('Analyzing local architecture and vegetation for Editor Test Patch…', { exact: true }).waitFor();
   const classified = latestBuilds.get('editor-test-patch')!;
@@ -438,16 +490,24 @@ try {
   assert.match(await page.locator('#paint-style-constraints').textContent() ?? '', /roof silhouettes/);
   await page.locator('#painting-instructions').fill('Detached homes with light stone facades; keep the exact geometry.');
   await page.locator('#painting-suggestions').fill('Plausible warm red roof surfaces and cream plaster; unverified.');
-  assert.equal(await page.locator('#paint-area').isDisabled(), true, 'unsaved style edits must not be ignored by painting');
+  assert.equal(await page.locator('#paint-preview').isDisabled(), true, 'unsaved style edits must not be ignored by painting');
+  assert.equal(await page.locator('#build-area').isDisabled(), true, '3D builds also require the edited instructions to be saved');
   await page.locator('#save-paint-style').click();
-  await page.waitForFunction(() => (document.querySelector('#save-paint-style') as HTMLButtonElement).disabled && !(document.querySelector('#paint-area') as HTMLButtonElement).disabled);
+  await page.waitForFunction(() => (document.querySelector('#save-paint-style') as HTMLButtonElement).disabled && !(document.querySelector('#paint-preview') as HTMLButtonElement).disabled);
   assert.match(styles.get('editor-test-patch')!.instructions, /light stone/);
   assert.match(styles.get('editor-test-patch')!.suggestedCharacter!, /warm red/);
-  await page.locator('#paint-mode').selectOption('final');
+  await page.getByRole('button', { name: 'Close painting style', exact: true }).click();
+  assert.equal(await page.locator('#paint-style-dialog').isHidden(), true);
+  assert.equal(await page.locator('#paint-mode').count(), 0, 'painting mode is only offered in the preview');
+  assert.equal(await page.locator('#paint-area').count(), 0, 'painting actions are only offered in the preview');
   const previewResponse = page.waitForResponse("**/api/editor/builds/*/preview.dzi");
   await page.getByRole("button", { name: "View preview", exact: true }).click();
   await previewResponse;
   await page.getByRole("dialog", { name: "Editor Test Patch", exact: true }).waitFor();
+  assert.equal(await page.locator('#codex-seat-status').count(), 0, 'seat status stays in the preview');
+  assert.equal(await page.locator('#render-preview-dialog #refresh-codex-seat').isVisible(), true);
+  await page.locator('#refresh-codex-seat').click();
+  await page.locator('#preview-paint-mode').selectOption('final');
   await page.locator("#render-preview canvas").first().waitFor();
   assert.equal(await page.locator("#render-preview-error").isHidden(), true);
   assert.ok(previewRequests > 0);
@@ -558,11 +618,14 @@ try {
   assert.notEqual(zoomed.x, home.x, 'test must pan away from the opening center');
   const painting = latestBuilds.get('editor-test-patch')!;
   const previewsBeforeUpdate = previewRequests;
+  painting.codexUsage = { inputTokens: 2000, cachedInputTokens: 1600, outputTokens: 200 };
   painting.progress = { completed: 2, total: 4 };
   painting.previewVersion = 2;
   painting.log = 'Painting window 2/4';
   pushBuildUpdates();
   await page.waitForFunction(() => (document.querySelector('#render-paint-progress') as HTMLProgressElement).value === 2);
+  assert.match(await page.locator('#preview-codex-usage').textContent() ?? '', /2,200 reported Codex tokens.*2,000 input \(1,600 cached\).*200 output/);
+  assert.match(await page.locator('#preview-codex-seat-status').textContent() ?? '', /7d: 75.0% remaining/);
   for (let n = 0; n < 100 && previewRequests === previewsBeforeUpdate; n++) await page.waitForTimeout(50);
   assert.ok(previewRequests > previewsBeforeUpdate, 'an assembled tile refreshes the open preview');
   await page.waitForTimeout(400);
@@ -572,8 +635,11 @@ try {
   // Closing/reloading must attach to painting rather than launch another run.
   await page.getByRole('button', { name: 'Close isometric preview', exact: true }).click();
   await page.reload();
+  await page.locator('#place-details summary').click();
   await page.getByText('Painting Editor Test Patch · 2/4 windows… You can reload this page; painting continues.').first().waitFor();
   assert.equal(paintStarts, 1);
+  assert.equal(await page.locator('#codex-usage').count(), 0, 'job usage stays in the preview');
+  assert.match(await page.locator('#preview-codex-usage').textContent() ?? '', /2,200 reported Codex tokens/);
   await page.getByRole('button', { name: 'View preview', exact: true }).click();
   await page.locator('#render-preview canvas').first().waitFor();
   painting.status = 'failed';
@@ -585,11 +651,18 @@ try {
   await page.getByRole("button", { name: "Close isometric preview", exact: true }).click();
   assert.match(await page.locator('#painting-instructions').inputValue(), /light stone/, 'reviewed instructions survive refresh');
   assert.match(await page.locator('#painting-suggestions').inputValue(), /warm red/, 'local-character edits survive refresh');
+  assert.equal(await page.locator('#paint-image-price, #preview-paint-image-price').count(), 0, 'no manual price input');
+  assert.equal(await page.locator('#paint-price, #raw-price').count(), 0, 'cost estimates stay in the preview');
+  assert.match(await page.locator('#preview-paint-price').textContent() ?? '', /8 windows across 2 tiles.*~360,000 Codex tokens.*\$1.688/);
+  assert.match(await page.locator('#preview-raw-price').textContent() ?? '', /2 tiles.*no image generation.*\$0.00/);
   for (const mode of ['draft'] as const) {
-    await page.locator('#paint-mode').selectOption(mode);
+    await page.locator('#view-render').click();
+    await page.locator('#preview-paint-mode').selectOption(mode);
+    assert.match(await page.locator('#preview-paint-price').textContent() ?? '', /1 draft image.*~45,000 Codex tokens.*\$0.211/);
     const started = page.waitForResponse(response => new URL(response.url()).pathname === `/api/editor/builds/${mode}` && response.request().method() === 'POST');
-    await page.locator('#paint-area').click();
+    await page.locator('#paint-preview').click();
     await started;
+    await page.getByRole('button', { name: 'Close isometric preview', exact: true }).click();
     const quick = latestBuilds.get('editor-test-patch')!;
     assert.equal(quick.mode, mode);
     assert.deepEqual(quick.progress, { completed: 0, total: 1 });
@@ -601,20 +674,19 @@ try {
     assert.match(await page.locator('#render-preview-label').textContent() ?? '', /DRAFT AREA OVERVIEW/);
     assert.equal(await page.locator('#render-paint-progress').getAttribute('max'), '1');
     await page.getByRole('button', { name: 'Close isometric preview', exact: true }).click();
-    await page.waitForFunction(() => !(document.querySelector('#paint-area') as HTMLButtonElement).disabled);
+    await page.waitForFunction(() => !(document.querySelector('#paint-preview') as HTMLButtonElement).disabled);
   }
   const legacy = { ...latestBuilds.get('editor-test-patch')!, id: '88888888-8888-4888-8888-888888888888', mode: 'test' as const };
   latestBuilds.set('editor-test-patch', legacy); pushBuildUpdates();
-  await page.waitForFunction(() => (document.querySelector('#paint-mode') as HTMLSelectElement).value === 'tiles');
-  for (const selector of ['#paint-mode', '#preview-paint-mode']) {
-    assert.deepEqual(await page.locator(`${selector} option`).evaluateAll(options => options.map(option => (option as HTMLOptionElement).value)), ['draft', 'tiles', 'final']);
-  }
+  await page.waitForFunction(() => (document.querySelector('#preview-paint-mode') as HTMLSelectElement).value === 'tiles');
+  assert.deepEqual(await page.locator('#preview-paint-mode option').evaluateAll(options => options.map(option => (option as HTMLOptionElement).value)), ['draft', 'tiles', 'final']);
   await page.getByRole('button', { name: 'View preview', exact: true }).click();
   await page.locator('#render-preview canvas').first().waitFor();
   await page.getByRole('button', { name: 'Close isometric preview', exact: true }).click();
-  await page.locator('#paint-mode').selectOption('tiles');
-  await page.locator('#paint-area').click();
+  assert.equal(await page.locator('#paint-area').count(), 0, 'selected-tile painting stays in the preview');
+  await page.locator('#view-render').click();
   await page.waitForFunction(() => document.querySelectorAll('.paint-tile').length === 2);
+  assert.equal(await page.locator('#paint-preview').isVisible(), true);
   assert.equal(await page.locator('#paint-preview').isDisabled(), true);
   await page.waitForTimeout(400);
   await hoverArtwork(.25); await tooltip.waitFor();
@@ -623,12 +695,15 @@ try {
   const tileBox = (await firstTile.boundingBox())!;
   await page.mouse.click(tileBox.x + tileBox.width / 2, tileBox.y + tileBox.height / 2);
   await page.getByText('1 tile selected', {exact:true}).waitFor();
+  assert.match(await page.locator('#preview-paint-price').textContent() ?? '', /1 selected tile.*~45,000 Codex tokens.*\$0.211/);
   await page.mouse.move(tileBox.x + 50, tileBox.y + 50); await page.mouse.down();
   await page.mouse.move(tileBox.x + 100, tileBox.y + 70, {steps:8}); await page.mouse.up();
   assert.equal(await page.locator('#tile-selection-count').textContent(), '1 tile selected', 'dragging pans without changing selection');
   await page.locator('.paint-tile').nth(1).focus(); await page.keyboard.press('Enter');
   assert.equal(await page.locator('#tile-selection-count').textContent(), '2 tiles selected');
+  assert.match(await page.locator('#preview-paint-price').textContent() ?? '', /2 selected tiles.*~90,000 Codex tokens.*\$0.422/);
   await page.locator('#clear-paint-tiles').click();
+  assert.match(await page.locator('#preview-paint-price').textContent() ?? '', /0 selected tiles.*~0 Codex tokens.*\$0.00/);
   assert.equal(await page.locator('#paint-preview').isDisabled(), true);
   await firstTile.focus(); await page.keyboard.press('Enter');
   if (process.env.EDITOR_SELECTION_SCREENSHOT) await page.locator('#render-preview-dialog').screenshot({path:process.env.EDITOR_SELECTION_SCREENSHOT});
@@ -661,30 +736,29 @@ try {
   await page.waitForFunction(() => !(document.querySelector('#paint-preview') as HTMLButtonElement).disabled);
   await page.waitForTimeout(500);
   const updatedViewport = await viewport();
+  assert.equal(await page.locator('#build-status').isHidden(), true, 'painting completion stays off the main screen');
+  assert.match(await page.locator('#render-preview-status').textContent() ?? '', /Selected tile painting is ready · 1\/1 tiles/);
   for (const key of ['zoom', 'x', 'y'] as const) assert.ok(Math.abs(updatedViewport[key] - selectedViewport[key]) < 1e-12, 'versioned mixed tile updates preserve pan and zoom');
   assert.match(await page.locator('#render-preview-label').textContent() ?? '', /SELECTED TILES/);
   await hoverArtwork(.25); await tooltip.waitFor();
   assert.ok(Math.abs(Number(detailRequests.at(-1)!.searchParams.get('x')) + 512) < 6, '1024px mixed preview uses the same global art coordinates');
   if (process.env.EDITOR_DETAILS_SCREENSHOT) await page.locator('#render-preview-dialog').screenshot({ path: process.env.EDITOR_DETAILS_SCREENSHOT });
+  await page.locator('#preview-paint-mode').selectOption('draft');
   await page.getByRole('button', {name:'Close isometric preview',exact:true}).click();
-  await page.locator('#paint-mode').selectOption('draft');
-  await page.locator('#refresh-osm').click();
-  await page.getByText('Refreshing OSM for Editor Test Patch · fetch… You can reload this page; the build continues.', { exact: true }).waitFor();
-  assert.equal(refreshStarts, 1);
-  assert.equal(await page.locator('#refresh-osm').isDisabled(), true, 'only one refresh may run');
-  assert.equal(await page.locator('#save').isDisabled(), true);
-  const refreshed = latestBuilds.get('editor-test-patch')!;
-  assert.equal(refreshed.refreshOsm, true);
-  refreshed.status = 'failed'; refreshed.message = 'Temporary Overpass failure'; activeBuild = null;
-  pushBuildUpdates();
-  await page.getByRole('button', { name: 'Retry OSM refresh', exact: true }).click();
-  await page.getByText('Refreshing OSM for Editor Test Patch · fetch… You can reload this page; the build continues.', { exact: true }).waitFor();
-  assert.equal(refreshStarts, 2, 'retry must request fresh OSM rather than a cached build');
-  const retried = latestBuilds.get('editor-test-patch')!;
-  retried.status = 'succeeded'; retried.stage = 'preview'; retried.completedStages = ['fetch', 'ground', 'scene', 'render', 'preview'];
-  retried.previewUrl = '/api/editor/builds/11111111-1111-4111-8111-111111111111/preview.webp'; activeBuild = null;
-  pushBuildUpdates();
-  await page.getByText('Fresh OSM data and the raw preview are ready. Existing paintings are unchanged; re-analyze local style if needed.', { exact: true }).waitFor();
+  const buildsBeforeLoad = buildStarts, loadsBefore = osmRequests;
+  failOsm = false; holdOsm = true;
+  await page.locator('#load-osm').click();
+  await page.getByText('Downloading fresh OSM data for Editor Test Patch…', { exact: true }).waitFor();
+  assert.equal(await page.locator('#load-osm').isDisabled(), true, 'prevent duplicate loads');
+  assert.equal(await page.locator('#build-area').isDisabled(), true, 'loading and building cannot overlap');
+  assert.equal(await page.locator('#properties').evaluate(e => (e as HTMLElement).inert), true);
+  await page.waitForFunction(() => (document.querySelector('#load-osm') as HTMLButtonElement).disabled);
+  while (!releaseOsm) await page.waitForTimeout(10);
+  holdOsm = false; releaseOsm();
+  await page.getByText('2 features loaded', { exact: false }).waitFor();
+  assert.equal(osmRequests, loadsBefore + 1);
+  assert.equal(buildStarts, buildsBeforeLoad, 'loading data does not automatically render');
+  assert.equal(await page.locator('#build-area').isDisabled(), false);
   await page.locator("#region-item button").click();
   await page.locator('#properties input[name="title"]').fill("Unsaved conflicting title");
   const external = await store.snapshot();

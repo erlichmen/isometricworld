@@ -1,6 +1,9 @@
-import { createHash } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import type { Area, Region } from '../../shared/src/index.ts';
+import { loadOsmData } from '../../pipeline/src/osm-data.ts';
+import { generationCoverage } from '../../pipeline/src/areas.ts';
+import { useRegion } from '../../pipeline/src/camera.ts';
 import { validateBbox } from '../../shared/src/validate.ts';
 import { EditorError, rootPath } from './store.ts';
 
@@ -97,50 +100,25 @@ export function convertOsm(value: unknown): FeatureCollection {
 }
 
 export class OsmService {
-  private queue: Promise<unknown> = Promise.resolve();
-  constructor(private options: { root?: string; fetch?: typeof fetch } = {}) {}
-  load(bbox: unknown): Promise<FeatureCollection> {
-    validateBbox(bbox);
-    if (bbox[2] - bbox[0] > 0.05 || bbox[3] - bbox[1] > 0.05) throw new EditorError('OSM inspection is limited to 0.05° in each direction. Select a smaller area.');
-    const bounds = [...bbox];
-    const task = this.queue.then(async () => {
-      const query = `[out:json][timeout:25][maxsize:16777216];(nwr["building"](${bounds});way["highway"](${bounds});nwr["natural"~"^(tree|tree_row|wood|water|coastline)$"](${bounds});way["landuse"="forest"](${bounds});nwr["water"](${bounds});nwr["waterway"](${bounds});nwr["boundary"](${bounds}););out body geom;`;
-      const directory = join(this.options.root ?? rootPath, 'data/raw/editor');
-      const file = join(directory, `${createHash('sha256').update(query).digest('hex')}.json`);
-      try {
-        const cached = JSON.parse(await readFile(file, 'utf8'));
-        if (Date.now() - cached.savedAt < 3600_000) return convertOsm(cached.data);
-      } catch { /* Cache misses and invalid cached responses are fetched again. */ }
-      try {
-        const response = await (this.options.fetch ?? fetch)('https://overpass-api.de/api/interpreter', {
-          method: 'POST', body: new URLSearchParams({ data: query }), redirect: 'error', signal: AbortSignal.timeout(35_000),
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json', 'User-Agent': 'IsometricWorld/1.0 (open-data region editor)' },
-        });
-        if (!response.ok) { await response.body?.cancel(); fail(`Overpass request failed (${response.status}). Try again later.`); }
-        if (!response.body) fail('Overpass returned an empty response.');
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        const reader = response.body.getReader();
-        try {
-          while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            size += value.length;
-            if (size > LIMIT) { await reader.cancel(); fail('Overpass response exceeds 20 MiB. Select a smaller area.'); }
-            chunks.push(value);
-          }
-        } finally { reader.releaseLock(); }
-        const data: unknown = JSON.parse(Buffer.concat(chunks).toString());
-        const result = convertOsm(data);
-        await mkdir(directory, { recursive: true });
-        await writeFile(file, JSON.stringify({ savedAt: Date.now(), data }));
-        return result;
-      } catch (error) {
-        if (error instanceof EditorError) throw error;
-        fail('OSM inspection failed or timed out. Try a smaller area or retry later.');
-      }
-    });
-    this.queue = task.catch(() => {});
-    return task;
+  constructor(private options: { root?: string } = {}) {}
+  async load(name: string, area: Area, region: Region): Promise<FeatureCollection> {
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || name.length > 100) throw new EditorError('Invalid area identifier');
+    validateBbox(area.bbox);
+    if (area.bbox[2] - area.bbox[0] > 0.05 || area.bbox[3] - area.bbox[1] > 0.05) throw new EditorError('OSM inspection is limited to 0.05° in each direction. Select a smaller area.');
+    useRegion(area.region, region);
+    const generation = generationCoverage(area.bbox);
+    try {
+      const root = this.options.root ?? rootPath;
+      if (existsSync(join(root, '.env'))) process.loadEnvFile(join(root, '.env'));
+      const data = await loadOsmData(join(root, 'data/raw', name), generation, true);
+      const elements = new Map<string, unknown>();
+      for (const dataset of Object.values(data)) for (const element of dataset.elements) elements.set(`${element.type}/${element.id}`, element);
+      const result = convertOsm({ ...data.osm, elements: [...elements.values()] });
+      if (Buffer.byteLength(JSON.stringify(result)) > LIMIT) fail('OSM inspection exceeds 20 MiB. Source data is saved; select a smaller area to inspect.');
+      return result;
+    } catch (error) {
+      if (error instanceof EditorError) throw error;
+      fail('OSM loading failed. Incomplete datasets were not replaced; retry loading.');
+    }
   }
 }

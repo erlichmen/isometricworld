@@ -32,7 +32,7 @@ async function fixture(t: { after(fn: () => unknown): void }, tiles = [{ x: 0, y
   const objects = new Map<string, Uint8Array>();
   const service = createPublicationService({ origin: 'https://fixture.workers.dev', transport: {
     async get(key) { return objects.get(key) ?? null; },
-    async put(key, bytes) { deploys++; if (failDeploy) throw new Error('mock upload failure'); objects.set(key, bytes); return bytes.length; },
+    async put(key, bytes) { deploys++; if (failDeploy) throw new Error('mock upload failure'); objects.set(key, bytes); },
   }, run: async (command, args, options) => {
     if (command === 'npm') {
       await mkdir(join(root, 'web/dist'), { recursive: true });
@@ -72,7 +72,9 @@ test('prepares independent map-only R2 candidates, excludes unbuilt areas and pr
     const [x, y] = key.split('_'); assert.ok((await readFile(join(prepared.directory, `regions/alpha/tiles/map/${zoom}/${x}/${y}.png`))).length);
   }
   assert.deepEqual(await readdir(join(prepared.directory, 'regions/alpha/tiles')), ['map']);
-  const deployed = await service.deployPublication(root, prepared.id); assert.match(deployed.url!, /^https:\/\//); assert.ok(deployed.url!.endsWith('/alpha'));
+  const logs: string[] = [];
+  const deployed = await service.deployPublication(root, prepared.id, line => logs.push(line)); assert.match(deployed.url!, /^https:\/\//); assert.ok(deployed.url!.endsWith('/alpha'));
+  assert.equal(logs.at(-1), `Published ${deployed.url}`);
   // Prepare and deploy beta through the same real candidate path before replacing alpha.
   f.world.areas['beta-patch'] = { ...f.world.areas.patch, region: 'beta' };
   await writeFile(join(root, 'shared/src/world.json'), JSON.stringify(f.world));
@@ -85,7 +87,9 @@ test('prepares independent map-only R2 candidates, excludes unbuilt areas and pr
   assert.deepEqual(Object.keys(JSON.parse(await readFile(join(next.directory, 'world.json'), 'utf8')).regions), ['alpha']);
   await assert.rejects(readFile(join(next.directory, 'regions/beta/data/world.json')), /ENOENT/);
   const alphaPointer = f.objects.get('regions/alpha/current.json');
-  f.fail(); await assert.rejects(service.deployPublication(root, next.id), /mock upload failure/);
+  logs.length = 0;
+  f.fail(); await assert.rejects(service.deployPublication(root, next.id, line => logs.push(line)), /mock upload failure/);
+  assert.ok(logs.every(line => !line.startsWith('Published ')));
   assert.equal(await readFile(currentPath, 'utf8'), before);
   assert.deepEqual(f.objects.get('regions/alpha/current.json'), alphaPointer);
   await assert.rejects(service.readPublication(root, '../escape'), /Invalid publication/);

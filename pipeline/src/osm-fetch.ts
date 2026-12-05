@@ -28,7 +28,7 @@ function limitedOverpassCh(request: () => Promise<OsmData>) {
   return task;
 }
 
-function checked(value: unknown): OsmData {
+export function checkedOsmData(value: unknown): OsmData {
   const data = value as OsmData | null;
   if (!data || typeof data !== "object" || data.remark || !Array.isArray(data.elements)
     || data.elements.some(e => !e || !["node", "way", "relation"].includes(e.type) || !Number.isSafeInteger(e.id) || e.id < 1)) {
@@ -58,7 +58,7 @@ async function readResponse(response: Response) {
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
-  return checked(JSON.parse(Buffer.concat(chunks).toString()));
+  return checkedOsmData(JSON.parse(Buffer.concat(chunks).toString()));
 }
 
 /** Fetch sequential small patches, retaining complete geometry and resumable parts. */
@@ -108,7 +108,7 @@ export async function fetchOsm(bbox: Bbox, selectors: (box: string) => string, f
     const cached = join(dirname(file), "overpass", `${createHash("sha256").update(query).digest("hex")}.json`);
     let data: OsmData | undefined;
     if (!refresh && existsSync(cached)) {
-      try { data = checked(JSON.parse(readFileSync(cached, "utf8"))); }
+      try { data = checkedOsmData(JSON.parse(readFileSync(cached, "utf8"))); }
       catch { /* Re-fetch an incomplete part; keep completed parts intact. */ }
     }
     const reused = !!data;

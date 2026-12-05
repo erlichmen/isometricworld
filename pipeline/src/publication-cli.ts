@@ -43,6 +43,5 @@ export async function publishStatic(args: string[], root = ROOT) {
     try { if (!/^y(es)?$/i.test((await terminal.question('Publish this region to R2? [y/N] ')).trim())) return; }
     finally { terminal.close(); }
   }
-  const deployed = await runPublicationCliJob(manager, 'publish', publication.id, saved.revision);
-  console.log(`Published ${deployed.url}`);
+  await runPublicationCliJob(manager, 'publish', publication.id, saved.revision);
 }

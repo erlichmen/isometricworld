@@ -10,17 +10,17 @@ import { createR2Transport, publicSiteOrigin, publishRegionRelease, type R2Trans
 const first = '00000000-0000-4000-8000-000000000001', second = '00000000-0000-4000-8000-000000000002', third = '00000000-0000-4000-8000-000000000003';
 function fixture() {
   const objects = new Map<string, Uint8Array>(), writes: string[] = [], metadata = new Map<string, { contentType: string; cacheControl: string }>();
-  let fail = '', wrongSize = '';
+  let fail = '';
   const transport: R2Transport = {
     async get(key) { return objects.get(key) ?? null; },
-    async put(key, body, headers) { writes.push(key); if (key === fail) throw new Error('Mock upload failure'); objects.set(key, body); metadata.set(key, headers); return key === wrongSize ? 0 : body.byteLength; },
+    async put(key, body, headers) { writes.push(key); if (key === fail) throw new Error('Mock upload failure'); objects.set(key, body); metadata.set(key, headers); },
   };
   const bucket: RegionBucket = { async get(key) {
     const bytes = objects.get(key); if (!bytes) return null;
     return { body: new Response(bytes).body!, size: bytes.byteLength, httpEtag: '"fixture"', uploaded: new Date(), text: async () => Buffer.from(bytes).toString(), writeHttpMetadata: headers => { headers.set('Content-Type', metadata.get(key)?.contentType ?? 'application/octet-stream'); } };
   } };
   const env = { TILES: bucket, ASSETS: { fetch: async () => new Response('shared worker') } };
-  return { objects, writes, transport, metadata, fail: (key: string) => { fail = key; }, wrongSize: (key: string) => { wrongSize = key; }, request: (path: string) => worker.fetch(new Request(`https://map.example${path}`), env) };
+  return { objects, writes, transport, metadata, fail: (key: string) => { fail = key; }, request: (path: string) => worker.fetch(new Request(`https://map.example${path}`), env) };
 }
 async function candidate(t: { after(fn: () => unknown): void }, region: string, id: string, city?: string) {
   const directory = await mkdtemp(join(tmpdir(), 'publication-r2-')); t.after(() => rm(directory, { recursive: true, force: true }));
@@ -52,17 +52,14 @@ test('real uploader makes Beta available in the unchanged Worker and leaves Alph
   assert.equal((await f.request(`/releases/${second}/publication.json`)).status, 404);
 });
 
-test('upload, stored-size and activation failures preserve old release; same candidate retries', async t => {
+test('upload and activation failures preserve old release; same candidate retries', async t => {
   const f = fixture(), alpha = await candidate(t, 'alpha', first), next = await candidate(t, 'alpha', second, 'city');
   await publishRegionRelease(f.transport, alpha.pointer, alpha.directory, alpha.files);
   const before = f.objects.get('regions/alpha/current.json');
   f.fail(`releases/${second}/${next.files[0]}`);
   await assert.rejects(publishRegionRelease(f.transport, next.pointer, next.directory, next.files), /Mock upload/);
   assert.deepEqual(f.objects.get('regions/alpha/current.json'), before);
-  f.fail(''); f.wrongSize(`releases/${second}/${next.files[1]}`);
-  await assert.rejects(publishRegionRelease(f.transport, next.pointer, next.directory, next.files), /stored size/);
-  assert.deepEqual(f.objects.get('regions/alpha/current.json'), before);
-  f.wrongSize(''); f.fail('regions/alpha/current.json');
+  f.fail('regions/alpha/current.json');
   await assert.rejects(publishRegionRelease(f.transport, next.pointer, next.directory, next.files), /activation uncertain/);
   assert.deepEqual(f.objects.get('regions/alpha/current.json'), before);
   assert.equal((await f.request('/city')).status, 404);
@@ -91,7 +88,7 @@ test('rejects route ownership conflicts, malformed home and unsafe assets before
   assert.deepEqual(f.writes, []);
 });
 
-test('REST transport uses root env, privately refreshes OAuth, retries auth/rate failures and verifies PUT size', async t => {
+test('REST transport uses root env, privately refreshes OAuth, retries auth/rate failures and accepts successful PUTs without size checks', async t => {
   const root = await mkdtemp(join(tmpdir(), 'publication-rest-')); t.after(() => rm(root, { recursive: true, force: true }));
   const envNames = ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN', 'SITE_DOMAIN', 'SITE_ORIGIN'];
   const old = Object.fromEntries(envNames.map(key => [key, process.env[key]]));
@@ -106,17 +103,19 @@ test('REST transport uses root env, privately refreshes OAuth, retries auth/rate
       calls.push(String(input)); assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer SECRET_TOKEN');
       if (++attempts === 1) return new Response(null, { status: 401 });
       if (attempts === 2) return new Response(null, { status: 429 });
+      if (init?.method === 'PUT' && String(input).endsWith('/failed')) return Response.json({ success: false });
       if (init?.method === 'PUT') { assert.equal(new Headers(init.headers).get('Content-Type'), 'text/plain'); assert.equal(new Headers(init.headers).get('Cache-Control'), 'no-cache'); return Response.json({ success: true, result: { size: 3 } }); }
       return new Response(null, { status: 404 });
     },
   });
   assert.equal(origin, 'https://map.example');
-  assert.equal(await transport.put('key', Buffer.from('abc'), { contentType: 'text/plain', cacheControl: 'no-cache' }), 3);
+  await transport.put('key', Buffer.from('abc'), { contentType: 'text/plain', cacheControl: 'no-cache' });
   assert.equal(await transport.get('missing'), null);
   assert.equal(refreshes, 2); assert.ok(waits.some(ms => ms >= 29000));
   assert.ok(calls.every(url => url.startsWith('https://api.cloudflare.com/client/v4/accounts/abc123/r2/buckets/isometricworldtiles/objects/')));
   assert.ok(logs.every(line => !line.includes('SECRET_TOKEN')));
-  await assert.rejects(transport.put('wrong', Buffer.from('longer'), { contentType: 'text/plain', cacheControl: 'no-cache' }), /stored size mismatch/);
+  await transport.put('different-size', Buffer.from('longer'), { contentType: 'text/plain', cacheControl: 'no-cache' });
+  await assert.rejects(transport.put('failed', Buffer.from('abc'), { contentType: 'text/plain', cacheControl: 'no-cache' }), /R2 upload failed/);
 });
 
 test('resolves public Workers origin with readonly API and validates explicit origin', async t => {
@@ -150,4 +149,16 @@ test('reconciles pointer committed before a lost response, and reports unreadabl
   unreadable = true;
   await assert.rejects(publishRegionRelease(f.transport, alpha.pointer, alpha.directory, alpha.files), new RegExp(`activation uncertain.*${first}`));
   assert.equal(JSON.parse(Buffer.from(f.objects.get('regions/alpha/current.json')!).toString()).id, first, 'uncertain does not imply previous pointer survived');
+});
+
+
+test('successful publication does not read uploaded files or metadata back', async t => {
+  const f = fixture(), release = await candidate(t, 'alpha', first, 'city');
+  const get = f.transport.get.bind(f.transport);
+  f.transport.get = async key => {
+    assert.ok(!f.writes.includes(key), `Unexpected upload readback: ${key}`);
+    return get(key);
+  };
+  await publishRegionRelease(f.transport, release.pointer, release.directory, release.files);
+  assert.equal(f.writes.at(-1), 'regions/alpha/current.json');
 });

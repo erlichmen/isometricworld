@@ -51,6 +51,8 @@ Render tiles are repainted by OpenAI's image model through the Codex CLI (ChatGP
 assign the output rights to the user. No credit is required; the map and clips say "Painted with AI" because
 social platforms ask for AI-generated content to be labelled.
 
+The same Codex CLI also translates saved area instructions into cached procedural 3D building parameters. This text-only step introduces no imagery or geometry source; the buildings retain their credited open-data footprints and height limits.
+
 Everything in `pipeline/style/` was painted the same way for this project: `reference.png` (the house style,
 a stretch of the painted Tel Aviv map: Gordon beach and the city behind it), `trees.png` (tree species
 sheet) and `sea.png` (sea texture).
@@ -60,7 +62,8 @@ sheet) and `sea.png` (sea texture).
 [Leaflet](https://leafletjs.com) (BSD-2-Clause), [Leaflet-Geoman Free](https://github.com/geoman-io/leaflet-geoman) (MIT),
 [three.js](https://threejs.org) (MIT), [OpenSeadragon](https://openseadragon.github.io) (BSD-3-Clause),
 [Astro](https://astro.build) (MIT), [sharp](https://sharp.pixelplumbing.com) (Apache-2.0),
-[Playwright](https://playwright.dev) (Apache-2.0), [esbuild](https://esbuild.github.io) (MIT),
+[Playwright](https://playwright.dev) (Apache-2.0), [Skia Canvas](https://skia-canvas.org/) (MIT),
+[headless-gl](https://github.com/stackgl/headless-gl) (BSD-2-Clause), [esbuild](https://esbuild.github.io) (MIT),
 [tsx](https://tsx.is) (MIT), [FFmpeg](https://ffmpeg.org) (LGPL/GPL, used as an external tool only),
 [gifsicle](https://www.lcdf.org/gifsicle/) (GPL-2.0, external tool only). Installed from npm or the system package manager,
 not vendored; their licences come with them.

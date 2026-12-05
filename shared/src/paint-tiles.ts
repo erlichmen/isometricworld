@@ -17,3 +17,17 @@ export function paintTileAt(grid: PaintGrid, x: number, y: number): PaintTile | 
   const tx = grid.minX + Math.floor(x / grid.tilePixels), ty = grid.minY + Math.floor(y / grid.tilePixels);
   return grid.tiles.find(t => t.x === tx && t.y === ty);
 }
+
+
+export const PAINT_WINDOW = 1024, PAINT_STRIDE = 896;
+
+/** Unique overlapping windows touching the actual tiles, including sparse/negative grids. */
+export function paintWindows(tiles: PaintTile[], tileSize = 1024): Array<[number, number]> {
+  const out = new Set<string>();
+  for (const { x, y } of tiles) {
+    for (let j = Math.floor((y * tileSize - PAINT_WINDOW) / PAINT_STRIDE) + 1; j * PAINT_STRIDE < (y + 1) * tileSize; j++)
+      for (let i = Math.floor((x * tileSize - PAINT_WINDOW) / PAINT_STRIDE) + 1; i * PAINT_STRIDE < (x + 1) * tileSize; i++)
+        out.add(`${i}_${j}`);
+  }
+  return [...out].map(key => key.split('_').map(Number) as [number, number]);
+}

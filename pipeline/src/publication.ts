@@ -205,6 +205,7 @@ export function createPublicationService(dependencies: { run?: Runner; transport
     await publishRegionRelease(connection.transport, pointer, publication.directory, Object.keys(publication.integrity).filter(key => key !== 'world.json'), log);
     const url = `${origin}${publication.path}`;
     await atomicJson(join(archive(root), 'regions', publication.region, 'current.json'), { id, url });
+    log(`Published ${url}`);
     return { ...publicInfo(publication), url };
   }
   return { preparePublication, deployPublication, readPublication };

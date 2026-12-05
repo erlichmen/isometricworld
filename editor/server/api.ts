@@ -5,6 +5,7 @@ import { PlaceSearch } from './search.ts';
 import { BUILD_ID, BuildManager } from './builds.ts';
 import { PublicationManager } from './publications.ts';
 import { streamBuilds } from './build-events.ts';
+import { readCodexSeat, type CodexSeat } from './codex-seat.ts';
 
 const LIMIT = 1024 * 1024;
 async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -31,12 +32,13 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
 function shape(value: Record<string, unknown>, fields: string[]) {
   if (Object.keys(value).length !== fields.length || !fields.every(f => Object.hasOwn(value, f))) throw new EditorError('Unexpected request fields');
 }
-export function createApi(options: { store?: WorldStore; osm?: OsmService; search?: PlaceSearch; builds?: BuildManager; publications?: PublicationManager } = {}) {
+export function createApi(options: { store?: WorldStore; osm?: OsmService; search?: PlaceSearch; builds?: BuildManager; publications?: PublicationManager; seatStatus?: () => Promise<CodexSeat> } = {}) {
   const store = options.store ?? new WorldStore(), osm = options.osm ?? new OsmService();
   const search = options.search ?? new PlaceSearch();
   const builds = options.builds ?? new BuildManager();
   let publications = options.publications;
   const publicationManager = () => publications ??= new PublicationManager(builds);
+  let seat: Promise<CodexSeat> | undefined, seatCheckedAt = 0;
   return async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const path = req.url?.split('?')[0];
     if (!path?.startsWith('/api/editor/')) { next(); return; }
@@ -53,6 +55,11 @@ export function createApi(options: { store?: WorldStore; osm?: OsmService; searc
       if (req.headers.origin && req.headers.origin !== origin) throw new EditorError('Same-origin request required', 403);
       if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(String(req.headers['sec-fetch-site']))) throw new EditorError('Same-origin request required', 403);
       if (req.method !== 'GET' && req.headers.origin !== origin) throw new EditorError('Same-origin Origin required', 403);
+      if (path === '/api/editor/codex-seat' && req.method === 'GET') {
+        if (req.url!.includes('?')) throw new EditorError('Unexpected seat-status query fields');
+        if (!seat || Date.now() - seatCheckedAt >= 60000) { seatCheckedAt = Date.now(); seat = (options.seatStatus ?? readCodexSeat)(); }
+        send(200, await seat); return;
+      }
       if (path === '/api/editor/publications' && req.method === 'GET') {
         const query = new URL(req.url!, origin).searchParams;
         if ([...query.keys()].some(key => key !== 'region') || query.getAll('region').length > 1) throw new EditorError('Unexpected publication query fields');
@@ -120,8 +127,8 @@ export function createApi(options: { store?: WorldStore; osm?: OsmService; searc
         res.end(data); return;
       }
       if (path === '/api/editor/osm' && req.method === 'POST') {
-        const value = await body(req); shape(value, ['bbox']);
-        send(200, await osm.load(value.bbox)); return;
+        const value = await body(req); shape(value, ['area', 'revision']);
+        send(200, await builds.loadOsm(value.area, value.revision, osm)); return;
       }
       if (path === '/api/editor/search' && req.method === 'POST') {
         const value = await body(req); shape(value, ['query']);

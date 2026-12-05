@@ -7,11 +7,13 @@ import { atomicJson, buildGroupAlive, BuildManager, checkManifest, readBuildWorl
 import { paintStyleIdentity, validatePaintStyle, type PaintStyle } from '../../pipeline/src/paint-style.ts';
 import { previewOverview } from './preview-tiles.ts';
 import { mixedPreview } from './mixed-preview.ts';
+import { parseCodexUsage, type CodexUsage } from '../../shared/src/codex-usage.ts';
 
 const [root, id] = process.argv.slice(2);
 const manager = new BuildManager(root), directory = manager.jobDirectory(id);
 const input = await readJson<BuildInput>(join(directory, 'input.json'));
 let job = await manager.readJob(id);
+const usageByCall = new Map<string, CodexUsage>();
 const log = async (message: string) => { await appendFile(join(directory, 'output.log'), `${new Date().toISOString()} ${message}\n`); };
 async function revision() {
   if ((await readBuildWorld(root)).revision !== input.revision) throw new Error('Configuration changed during the build. Reload and retry.');
@@ -60,9 +62,17 @@ try {
       let updates = Promise.resolve();
       let updateFailure: Error | undefined;
       child.on('message', message => {
-        if (stage !== 'paint') return;
+        if (stage !== 'paint' && stage !== 'classify' && stage !== 'render') return;
         updates = updates.then(async () => {
-          const event = message as { type?: string; completed?: number; total?: number; preview?: boolean } | null;
+          const event = message as { type?: string; callId?: string; usage?: unknown; completed?: number; total?: number; preview?: boolean } | null;
+          if (event?.type === 'codex-usage') {
+            const usage = parseCodexUsage(event.usage);
+            if (!usage || typeof event.callId !== 'string' || !/^[a-f0-9-]{36}$/.test(event.callId)) throw new Error('Invalid Codex usage');
+            usageByCall.set(event.callId, usage);
+            job.codexUsage = [...usageByCall.values()].reduce((sum, n) => ({ inputTokens: sum.inputTokens + n.inputTokens, cachedInputTokens: sum.cachedInputTokens + n.cachedInputTokens, outputTokens: sum.outputTokens + n.outputTokens }), { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 });
+            await manager.writeJob(job); return;
+          }
+          if (stage !== 'paint') return;
           if (!event || event.type !== 'paint-progress' || !Number.isSafeInteger(event.completed) || !Number.isSafeInteger(event.total)
             || event.completed! < 0 || event.total! < event.completed! || typeof event.preview !== 'boolean') throw new Error('Invalid painting progress');
           job.progress = { completed: event.completed!, total: event.total! };
